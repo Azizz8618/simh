@@ -1673,6 +1673,14 @@ void topif_reset_state (top_state_t *s)
  * Kept with an explicit ASSUMED marker, not as a documented service. */
 #define TOP_SEL_CHIP_000013_ASSUMED 000013u
 
+/* ASSUMED CHIP context for 020324 EMT 342.  R0=010074 is the +4 word written
+ * at 004350 and read back through JSR R1,021004; R1=000013 is the +0 selector
+ * and R2 is the descriptor base observed as 006050 in the trace.  No PRIMARY
+ * contract exists (O6 in FOM_SIM_ZBATRB.md:273, SOI-B01, ESR-028), so C=0/Z=1
+ * stays a reference expectation, never a FACT hardware response.  LOCATOR:
+ * listings/CHIP.txt:2860,474; docs/emulation/CHIP_LOOP_CONTROL_FLOW.md. */
+#define TOP_CHIP_EMT342_PTR_ASSUMED 010074u
+
 uint16 topif_descriptor_service (top_state_t *s, uint16 selector, uint16 operand)
 {
     uint16 status;
@@ -1816,6 +1824,35 @@ int topif_emt_service (int32 code)
                    (unsigned) dp,
                    (unsigned) (ReadW (dp) & 0177777),
                    (unsigned) (ReadW ((dp + 2) & 0177777) & 0177777));
+        }
+    /* ASSUMED CHIP answer for 020324 EMT 342.  The gate requires R0=010074,
+     * R1=000013 and the +0/+4 words of the descriptor whose base is in R2
+     * (006050 in the trace), so a call from any other program keeps its normal
+     * TRAP disposition.  C=0 prevents 020326 BCS and 020420 BCS from taking
+     * the 020724 SEC path; Z=1 is a neutral status.  R0/R1/R2 are left as
+     * entered: they are the descriptor pointer, the 000013 selector and the
+     * descriptor base that 020334, 020346 and 020360 still consume, so no
+     * guest register is invented here.  The answer is ASSUMED only: no PRIMARY
+     * contract exists (SOI-B01, ESR-028).  LOCATOR: listings/CHIP.txt:2860,474;
+     * docs/emulation/CHIP_LOOP_CONTROL_FLOW.md. */
+    if (code == 0342 && (R[0] & 0177777) == TOP_CHIP_EMT342_PTR_ASSUMED &&
+        (R[1] & 0177777) == TOP_SEL_CHIP_000013_ASSUMED &&
+        (ReadW (R[2] & 0177777) & 0177777) == TOP_SEL_CHIP_000013_ASSUMED &&
+        (ReadW ((R[2] + 4) & 0177777) & 0177777) ==
+            TOP_CHIP_EMT342_PTR_ASSUMED) {
+        topif_record (s, (int32) (R[0] & 0177777), 0, TOP_DIR_READ,
+                      TOP_SRC_BP, (uint16) 0, TOP_RESP_BRIDGE);
+        C = 0;
+        Z = 1;
+        sim_debug (TOP_DEB_STATE, &top_dev,
+                   "TOP EMT342 ASSUMED C=0 Z=1 ptr=%06o sel=%06o operand=%06o "
+                   "r1=%06o r2=%06o loc=listings/CHIP.txt:2860,474\n",
+                   (unsigned) (R[0] & 0177777),
+                   (unsigned) (ReadW (R[2] & 0177777) & 0177777),
+                   (unsigned) (ReadW ((R[2] + 4) & 0177777) & 0177777),
+                   (unsigned) (R[1] & 0177777),
+                   (unsigned) (R[2] & 0177777));
+        return 1;
         }
     if (code == 0214) {
         uint16 selector = (uint16) (R[0] & 0177777);
