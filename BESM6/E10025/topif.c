@@ -1667,6 +1667,12 @@ void topif_reset_state (top_state_t *s)
  * never a FACT observation of the equipment. */
 #define TOP_SEL_CHIP_ASSUMED 000413u
 
+/* ASSUMED attempt for the earlier CHIP descriptor word built at 004336.
+ * C=0 is what 004402 and 004242 need to avoid the 004256 path, but the trace
+ * shows this selector is consumed by JSR R1,021004 and never reaches EMT 375.
+ * Kept with an explicit ASSUMED marker, not as a documented service. */
+#define TOP_SEL_CHIP_000013_ASSUMED 000013u
+
 uint16 topif_descriptor_service (top_state_t *s, uint16 selector, uint16 operand)
 {
     uint16 status;
@@ -1712,10 +1718,28 @@ uint16 topif_descriptor_service (top_state_t *s, uint16 selector, uint16 operand
         topif_step (s);
         topif_update_int (s);
         }
+    else if (selector == TOP_SEL_CHIP_000013_ASSUMED) {
+        /* ASSUMED answer for the 000013 word written at 004336.  C=0 is the
+         * value that would keep the BCS at 004402 and 004242 from entering
+         * 004256.  R1=0, R2=BPSRA and Z=1 are neutral placeholders; no PRIMARY
+         * contract exists.  LOCATOR: listings/CHIP.txt:004326-004402,
+         * docs/emulation/CHIP_DESCRIPTOR_HYPOTHESES.md:38,95.  This branch is
+         * not reached by the current guest trace, where 000013 is consumed by
+         * JSR R1,021004 instead of EMT 375. */
+        resp = TOP_RESP_BRIDGE;
+        status = 0;
+        topif_step (s);
+        sim_debug (TOP_DEB_STATE, &top_dev,
+                   "TOP DESCRIPTOR ASSUMED selector=000013 operand=%06o\n",
+                   (unsigned) operand);
+        }
     else if (selector == TOP_SEL_CHIP_ASSUMED) {
-        /* ASSUMED answer: CHIP continues with C clear, while the bridge
-         * journal records the call as a descriptor service.  Nothing here
-         * claims a documented hardware format. */
+        /* ASSUMED answer for selector 000413.  No PRIMARY contract exists
+         * (SOI-B01, ESR-028), so this is a reference expectation only and is
+         * never reported as a FACT hardware response.  CHIP tests C at
+         * 004262: C=0 selects R5=042122 with SEC at 004276, while C=1 selects
+         * R5=000010 at 004264.  LOCATOR: listings/CHIP.txt:004256-004276,
+         * docs/emulation/CHIP_DESCRIPTOR_HYPOTHESES.md:36. */
         resp = TOP_RESP_BRIDGE;
         status = 0;
         topif_step (s);
@@ -1872,7 +1896,8 @@ int topif_emt_service (int32 code)
             operand == (int32) s->cfg.cell_b_start ||
             operand == (int32) s->cfg.cell_state_start)) ||
           (selector == 000414) ||
-          (selector == TOP_SEL_CHIP_ASSUMED)))
+          (selector == TOP_SEL_CHIP_ASSUMED) ||
+          (selector == TOP_SEL_CHIP_000013_ASSUMED)))
         return 0;
     status = topif_descriptor_service (s, (uint16) selector, (uint16) operand);
     s->descriptor_ptr = (uint32) ptr;
@@ -1880,8 +1905,26 @@ int topif_emt_service (int32 code)
     s->descriptor_status = status & 0177777;
     R[1] = status & 0177777;
     R[2] = s->reg[TOP_OFF_BPSRA / 2];
-    C = 0;
-    Z = (status == 0 || status == 2)? 1: 0;
+    if (selector == TOP_SEL_CHIP_ASSUMED) {
+        /* ASSUMED-only status: C=1 steers CHIP away from the 042122 error
+         * code and R5=000010.  R1 stays 0, R2 stays BPSRA and Z=1 matches a
+         * zero status.  No PRIMARY source fixes these values; do not present
+         * them as a documented response (SOI-B01, ESR-028).  This does not end
+         * the CHIP diagnostic loop: 004276 sets C again regardless of the
+         * answer, so closing it needs a PRIMARY contract, not more guessing. */
+        C = 1;
+        Z = 1;
+        }
+    else if (selector == TOP_SEL_CHIP_000013_ASSUMED) {
+        /* ASSUMED-only: C=0 is the value the BCS at 004402 and 004242 need.
+         * R1=0, R2=BPSRA and Z=1 are neutral placeholders, not a contract. */
+        C = 0;
+        Z = 1;
+        }
+    else {
+        C = 0;
+        Z = (status == 0 || status == 2)? 1: 0;
+        }
     topif_bridge_apply (TOP_SVC_DESC, (uint32) selector,
                         (uint32) operand, (uint32) status, 0);
     sim_debug (TOP_DEB_STATE, &top_dev,

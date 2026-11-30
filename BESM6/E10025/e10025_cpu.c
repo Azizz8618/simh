@@ -205,6 +205,59 @@ static uint32 guest_io_pa (int32 pa)
 return (uint32) IOPAGEBASE | (((uint32) pa) & IOPAGEMASK);
 }
 
+/* Add-only ASSUMED read at the CSOCOM NXM address.  No FACT register exists
+   at 0170303, so the word is an explicitly marked bridge expectation from the
+   documented shadow-read convention.  Without an online bridge the normal
+   NXM path stays untouched.  The ABI offsets, kinds and SIG_TOTAL live in the
+   bridge and are not changed here. */
+#define E10025_ASSUMED_SVC     0x4153534Du /* "ASSM" */
+#define E10025_ASSM_CSODLG     0x43534F57u /* "CSOW" */
+#define E10025_ASSM_CSOSTK     0x43534F53u /* "CSOS" */
+#define E10025_ASSUMED_STS_OK  0x41534F4Bu /* "ASOK" */
+#define E10025_ASSM_UNIT_WORD  0x776F7264u /* "word" */
+#define E10025_FLAG_ASSUMED    0x40u
+#define E10025_FLAG_UNKNOWN    0x01u
+#define E10025_FLAG_ERR        0x02u
+#define E10025_ASSUMED_ADDR    0170303u
+
+static int assumed_io_read (int32 pa, int32 *dat)
+{
+uint32 r0 = 0u, r1 = 0u, r2 = 0u, flags = 0u;
+
+if (dat == NULL)
+    return 0;
+if (pa == (int32) 0177726u) {
+    if (!topif_bridge_service (E10025_ASSUMED_SVC, E10025_ASSM_CSOSTK,
+                               0u, 0u, &r0, &r1, &r2, &flags))
+        return 0;
+    if (r0 != E10025_ASSUMED_STS_OK || r2 != E10025_ASSM_UNIT_WORD ||
+        (flags & E10025_FLAG_ASSUMED) == 0u ||
+        (flags & (E10025_FLAG_UNKNOWN | E10025_FLAG_ERR)) != 0u)
+        return 0;
+    *dat = (int32) (r1 & 0177777);
+    sim_debug (E10025_DBG_EMT, &cpu_dev,
+               "ASSUMED R pa=%06o pc=%06o word=%06o origin=ASSUMED\n",
+               pa, PC & 0177777, *dat);
+    return 1;
+    }
+if (pa != (int32) E10025_ASSUMED_ADDR)
+    return 0;
+if (!topif_bridge_online ())
+    return 0;
+if (!topif_bridge_service (E10025_ASSUMED_SVC, E10025_ASSM_CSODLG,
+                           0u, 0u, &r0, &r1, &r2, &flags))
+    return 0;
+if (r0 != E10025_ASSUMED_STS_OK || r2 != E10025_ASSM_UNIT_WORD ||
+    (flags & E10025_FLAG_ASSUMED) == 0u ||
+    (flags & (E10025_FLAG_UNKNOWN | E10025_FLAG_ERR)) != 0u)
+    return 0;
+*dat = (int32) (r1 & 0177777);
+sim_debug (E10025_DBG_EMT, &cpu_dev,
+           "ASSUMED R pa=%06o pc=%06o word=%06o origin=ASSUMED\n",
+           pa, PC & 0177777, *dat);
+return 1;
+}
+
 /* The reference PDP-11 aborts an I/O cycle with TRAP_NXM when no device
    answers (PWriteW in pdp11_cpu.c:2824-2838, ReadE in pdp11_cpu.c:2653-2659,
    iopageR in pdp11_io.c:95). The RT-11 boot ROM probes 0160000 with
@@ -227,8 +280,12 @@ return missing;
 
 int32 ReadW (int32 pa)
 {
+int32 assumed;
+
 pa &= VAMASK;
 if (pa >= IO_VABASE) {
+    if (assumed_io_read (pa, &assumed))
+        return assumed & DMASK;
     if (io_dispatch_missing (pa, 0)) {
         set_trap (TRAP_NXM);
         return 0;
