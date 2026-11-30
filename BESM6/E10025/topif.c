@@ -1662,6 +1662,11 @@ void topif_reset_state (top_state_t *s)
     topif_soft_init (s);
 }
 
+/* ASSUMED contract for the CHIP descriptor selector.  No PRIMARY format
+ * exists yet (SOI-B01, ESR-028).  Accepting it is a reference expectation,
+ * never a FACT observation of the equipment. */
+#define TOP_SEL_CHIP_ASSUMED 000413u
+
 uint16 topif_descriptor_service (top_state_t *s, uint16 selector, uint16 operand)
 {
     uint16 status;
@@ -1706,6 +1711,17 @@ uint16 topif_descriptor_service (top_state_t *s, uint16 selector, uint16 operand
             status = (uint16) (s->state & 0007u);
         topif_step (s);
         topif_update_int (s);
+        }
+    else if (selector == TOP_SEL_CHIP_ASSUMED) {
+        /* ASSUMED answer: CHIP continues with C clear, while the bridge
+         * journal records the call as a descriptor service.  Nothing here
+         * claims a documented hardware format. */
+        resp = TOP_RESP_BRIDGE;
+        status = 0;
+        topif_step (s);
+        sim_debug (TOP_DEB_STATE, &top_dev,
+                   "TOP DESCRIPTOR ASSUMED selector=000413 operand=%06o\n",
+                   (unsigned) operand);
         }
     else {
         resp = TOP_RESP_UNKNOWN_BITS;
@@ -1855,7 +1871,8 @@ int topif_emt_service (int32 code)
            (operand == (int32) s->cfg.cell_a_start ||
             operand == (int32) s->cfg.cell_b_start ||
             operand == (int32) s->cfg.cell_state_start)) ||
-          (selector == 000414)))
+          (selector == 000414) ||
+          (selector == TOP_SEL_CHIP_ASSUMED)))
         return 0;
     status = topif_descriptor_service (s, (uint16) selector, (uint16) operand);
     s->descriptor_ptr = (uint32) ptr;
