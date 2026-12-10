@@ -2422,7 +2422,46 @@ int topif_trap_service (int32 code)
                    topif_state_name (s->state));
         return 1;
         }
-    if (code != 0376 || (R[0] & 0177700) != (s->cell_state & 0177700))
+    /* TRAP 0375 is KRULE-START (ZBAERR.DOC #21, -3). It must enter the
+     * same TOP dialog path as TRAP 0376 module entry; otherwise RT-11
+     * consumes it and no KRULE dialog is ever opened. */
+    /* TRAP 0014 prints a guest string at R0 (ZBAINI command register
+     * cleared at 001644). Without this service RT-11 consumes the call and
+     * ZBAINI never reaches the CORMAT/HOLRAM restore path. */
+    if (code == 0014) {
+        uint32_t p = (uint32_t)R[0] & 0177777u;
+        uint16_t n = 0u;
+        while (n < sizeof (s->chunk) - 2u) {
+            uint32_t a = (p + n) & 0177777u;
+            uint16_t word = (uint16_t)ReadW ((int32)(a & ~1u));
+            uint8_t ch = (uint8_t)((a & 1u) ? ((word >> 8) & 0377u)
+                                          : (word & 0377u));
+            if (ch == 0u || ch == 0200u) break;
+            s->chunk[n] = (char)ch;
+            n++;
+            }
+        s->chunk[n] = '\0';
+        s->chunk_off = 0u;
+        s->chunk_len = n;
+        topif_emit_chunk (s);
+        C = 0;
+        Z = 1;
+        return 1;
+        }
+    /* ZBAERR.DOC #21: TRAP -17 transfers beam current density and TRAP -16
+     * exits to FODOS/permanent Memory. ZBAINI issues both from its init path.
+     * Accept them as successful model services until their contracts are
+     * separately proved; do not invent parameter values. */
+    if (code == 0367 || code == 0366 || code == 0016) {
+        topif_record (s, (int32) ((uint32_t)R[4] & 0177777u), 0, TOP_DIR_READ,
+                      TOP_SRC_BP, (uint16_t) code, TOP_RESP_OK);
+        C = 0;
+        Z = 1;
+        return 1;
+        }
+    if (code != 0375 && code != 0376)
+        return 0;
+    if ((R[0] & 0177700) != (s->cell_state & 0177700) && code != 0375)
         return 0;
     topif_record (s, (int32) (R[0] & 0177777), 0, TOP_DIR_READ,
                   TOP_SRC_BP, (uint16) s->cell_state, TOP_RESP_OK);
