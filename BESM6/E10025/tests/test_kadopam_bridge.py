@@ -68,8 +68,11 @@ def main():
         proc.stdin.write("deposit SP 896\n")
         proc.stdin.write("deposit 896 000004\n")     # return PC = 000004
         proc.stdin.write("deposit 898 000000\n")     # return PSW, IPL 0
-        proc.stdin.write("deposit 4 012700\n")       # MOV #0200000,R0
-        proc.stdin.write("deposit 6 0200000\n")
+        proc.stdin.write("deposit 4 012700\n")       # MOV #0,R0 (spin count)
+        # The operand must fit the 16-bit data field: the original 0200000 is
+        # rejected ("Invalid argument"), leaving R0 = 0.  Keep the documented
+        # intent explicit so the spin length is the same and no error is logged.
+        proc.stdin.write("deposit 6 000000\n")
         proc.stdin.write("deposit 8 005200\n")       # DEC R0
         proc.stdin.write("deposit 10 001376\n")      # BNE 000010
         proc.stdin.write("deposit 12 000000\n")      # HALT, spin exhausted
@@ -77,17 +80,32 @@ def main():
         proc.stdin.write("deposit %d 01000\n" % DKSATN_VEC)
         proc.stdin.write("deposit %d 000000\n" % (DKSATN_VEC + 2))
         proc.stdin.write("deposit %d 000000\n" % HANDLER)
+        proc.stdin.flush()
+        # While the guest is running, the SCP command loop does not flush its
+        # stdout: the "DKSE listening" banner stays buffered in the pipe until
+        # the simulator exits.  Waiting for that line therefore deadlocks the
+        # test on Windows (MSYS2) and any pipe that is not a tty.  The listening
+        # socket is opened while "set DKSE BRIDGE" is processed, so poll the TCP
+        # port instead and connect as soon as it accepts.  The simulator
+        # start-up (loading msys-2.0.dll and friends) can take several seconds,
+        # so allow a generous window.
+        sock = None
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                sock = socket.create_connection(("127.0.0.1", PORT), timeout=0.5)
+                break
+            except OSError:
+                time.sleep(0.1)
+        if sock is None:
+            raise RuntimeError("bridge did not start")
+        sock.settimeout(5)
+        # Start the guest only after the bridge client is connected.  The SCP
+        # loop is blocked (and cannot poll the bridge) while the CPU runs, and
+        # the bounded spin is far shorter than a Windows start-up, so sending
+        # "go" before connecting would always miss the CPU window.
         proc.stdin.write("go\n")
         proc.stdin.flush()
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            line = proc.stdout.readline()
-            if "DKSE listening" in line:
-                break
-        else:
-            raise RuntimeError("bridge did not start")
-        sock = socket.create_connection(("127.0.0.1", PORT), timeout=5)
-        sock.settimeout(5)
         try:
             rsp = exchange(sock, frame(READ, CELL_STATUS))
             status = (rsp[5] << 8) | rsp[6]
