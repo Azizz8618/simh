@@ -396,7 +396,7 @@ ifneq (3,${SIM_MAJOR})
 # Platform Pkg Names  COMPILER PCAP          VDE            PCRE         EDITLINE      SDL               PNG            ZLIB       SDL_TTF           GMAKE GPIO CURL  BUILD-TOOL
   PKGS_SRC_HOMEBREW   = -        -             vde            pcre         libedit       sdl2              libpng         zlib       sdl2_ttf          make  -            -     -
   PKGS_SRC_MACPORTS   = -        -             vde2           pcre         libedit       libsdl2           libpng         zlib       libsdl2_ttf       gmake -            -     -
-  PKGS_SRC_APT        = gcc      libpcap-dev   libvdeplug-dev libpcre3-dev libedit-dev   libsdl2-dev       libpng-dev     -          libsdl2-ttf-dev   -     libgpiod-dev curl  build-essential:/usr/share/build-essential
+  PKGS_SRC_APT        = gcc      libpcap-dev   libvdeplug-dev libpcre3-dev libedit-dev   libsdl2-dev       libpng-dev     -          libsdl2-ttf-dev   -     libgpiod-dev curl  build-essential:/home/azizz
   PKGS_SRC_YUM        = gcc      libpcap-devel -              pcre-devel   libedit-devel SDL2-devel        libpng-devel   zlib-devel SDL2_ttf-devel    -     -            -     -
   PKGS_SRC_DNF        = gcc      libpcap-devel -              pcre-devel   libedit-devel SDL2-devel        libpng-devel   zlib-devel SDL2_ttf-devel    -     -            -     -
   PKGS_SRC_ZYPPER     = gcc-c++  libpcap-devel -              -            libedit-devel sdl2-compat-devel libpng16-devel zlib-devel SDL2_ttf-devel    make  -            -     -
@@ -1879,6 +1879,7 @@ PDP11 = ${PDP11D}/pdp11_fp.c ${PDP11D}/pdp11_cpu.c ${PDP11D}/pdp11_dz.c \
 	${PDP11D}/pdp11_io_lib.c ${PDP11D}/pdp11_rom.c ${PDP11D}/pdp11_ch.c \
 	${PDP11D}/pdp11_dh.c ${PDP11D}/pdp11_ng.c ${PDP11D}/pdp11_daz.c \
 	${PDP11D}/pdp11_tv.c ${PDP11D}/pdp11_mb.c ${PDP11D}/pdp11_rr.c \
+	${PDP11D}/pdp11_dks.c \
 	${PDP11D}/pdp11_kwv11.c \
 	${DISPLAYL} ${DISPLAYNG} ${DISPLAYVT} $(NETWORK_DEPS)
 PDP11_OPT = -DVM_PDP11 -I ${PDP11D} ${NETWORK_OPT} ${DISPLAY_OPT}
@@ -2147,7 +2148,7 @@ HP2100 = ${HP2100D}/hp2100_baci.c ${HP2100D}/hp2100_cpu.c \
         ${HP2100D}/hp2100_cpu0.c ${HP2100D}/hp2100_cpu1.c \
         ${HP2100D}/hp2100_cpu2.c ${HP2100D}/hp2100_cpu3.c \
         ${HP2100D}/hp2100_cpu4.c ${HP2100D}/hp2100_cpu5.c \
-        ${HP2100D}/hp2100_cpu6.c ${HP2100D}/hp2100_cpu7.c \
+        ${HP2100D}/hp2100_cpu6.c ${HP2100D}/hp2100_cpu7.c ${HP2100D}/hp2100_cpu8.c \
         ${HP2100D}/hp2100_di.c ${HP2100D}/hp2100_di_da.c \
         ${HP2100D}/hp2100_disclib.c ${HP2100D}/hp2100_dma.c \
         ${HP2100D}/hp2100_dp.c ${HP2100D}/hp2100_dq.c \
@@ -2156,7 +2157,7 @@ HP2100 = ${HP2100D}/hp2100_baci.c ${HP2100D}/hp2100_cpu.c \
         ${HP2100D}/hp2100_lpt.c ${HP2100D}/hp2100_mc.c \
         ${HP2100D}/hp2100_mem.c ${HP2100D}/hp2100_mpx.c \
         ${HP2100D}/hp2100_ms.c ${HP2100D}/hp2100_mt.c \
-        ${HP2100D}/hp2100_mux.c ${HP2100D}/hp2100_pif.c \
+        ${HP2100D}/hp2100_mux.c ${HP2100D}/hp2100_pif.c ${HP2100D}/hp2100_sm2k.c \
         ${HP2100D}/hp2100_pt.c ${HP2100D}/hp2100_sys.c \
         ${HP2100D}/hp2100_tbg.c ${HP2100D}/hp2100_tty.c
 HP2100_OPT = -DHAVE_INT64 -I ${HP2100D}
@@ -2469,9 +2470,11 @@ BESM6D = ${SIMHD}/BESM6
 BESM6 = ${BESM6D}/besm6_cpu.c ${BESM6D}/besm6_sys.c ${BESM6D}/besm6_mmu.c \
         ${BESM6D}/besm6_arith.c ${BESM6D}/besm6_disk.c ${BESM6D}/besm6_drum.c \
         ${BESM6D}/besm6_tty.c ${BESM6D}/besm6_dks.c ${BESM6D}/besm6_osa.c ${BESM6D}/besm6_panel.c ${BESM6D}/besm6_printer.c \
-        ${BESM6D}/besm6_pl.c ${BESM6D}/besm6_mg.c ${BESM6D}/besm6_trace.c \
-        ${BESM6D}/besm6_punch.c ${BESM6D}/besm6_punchcard.c ${BESM6D}/besm6_vu.c
-BESM6_OPT = -I ${BESM6D} -DUSE_INT64 $(VIDEO_TTF_OPT)
+        ${BESM6D}/besm6_pl.c ${BESM6D}/besm6_rpg.c ${BESM6D}/besm6_mg.c ${BESM6D}/besm6_trace.c \
+        ${BESM6D}/besm6_punch.c ${BESM6D}/besm6_punchcard.c ${BESM6D}/besm6_vu.c \
+        ${BESM6D}/besm6_gp.c ${BESM6D}/besm6_gp_decoder.c \
+        ${BESM6D}/plotter_bridge.cpp ${BESM6D}/plotter.cpp
+BESM6_OPT = -I ${BESM6D} -DUSE_INT64 $(VIDEO_TTF_OPT) -lstdc++
 
 SVSD = ${SIMHD}/SVS
 SVS = ${SVSD}/svs_cpu.c ${SVSD}/svs_sys.c ${SVSD}/svs_mmu.c \
@@ -3244,7 +3247,7 @@ else # end of primary make recipies
   #    TEST_NAME - the name of the simulator test script (when not simply named <simulator-name>_test.ini)
   #    ALTNAME   - an optional alternate name for the current simulator target
   
-  override DEPS := $(filter %.c,$(DEPS))  # only worry about building C source modules
+  override DEPS := $(filter %.c %.cpp,$(DEPS))  # build C and C++ source modules
 
   ifeq (,$(OPTS))
     $(error ERROR ***  Missing build options.)
@@ -3317,6 +3320,13 @@ $(BLDDIR)/%.o : $(word 1,$(DIRS))/%.c
 	@echo $(if $(SHOWTARGET),$(subst BIN/$(OSTYPE)-build/,,$(@D)),) Compiling $<
   endif
 	$(CC) -c $< -o $@ ${OPTS}
+
+$(BLDDIR)/%.o : $(word 1,$(DIRS))/%.cpp
+	-@$(MKDIR) $(call pathfix,$(dir $@))
+  ifeq (1,$(QUIET))
+	@echo $(if $(SHOWTARGET),$(subst BIN/$(OSTYPE)-build/,,$(@D)),) Compiling $<
+  endif
+	$(subst -std=gnu99,,$(CC)) -std=gnu++11 -c $< -o $@ ${OPTS}
 
 $(BLDDIR)/%.o : $(word 1,$(DIRS))/*/%.c
 	-@$(MKDIR) $(call pathfix,$(dir $@))

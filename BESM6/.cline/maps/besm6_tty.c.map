@@ -1,0 +1,114 @@
+=== besm6_tty.c — 1744 строк ===
+Источник: besm6_tty.c | Автогенерация: scripts/gen_code_map.sh
+Регенерировать: test besm6_tty.c -nt .cline/maps/besm6_tty.c.map
+
+=== СТРУКТУРЫ / TYPEDEF ===
+| Имя | Строки |
+|-----|--------|
+| dks_term_t | 200-204 |
+
+=== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ===
+| Имя | Стр | Назначение |
+|-----|-----|------------|
+| reg | 63 | |
+| tty_active | 86 | |
+| tty_typed | 87 | |
+| tty_last_time | 90 | |
+| tty_idle_count | 91 | |
+| tty_lnorder | 92 | |
+| tty_rate | 95 | |
+| tty_turbo | 98 | |
+| vt_sending | 100 | |
+| tt_sending | 101 | |
+| tt_mask | 104 | |
+| TTY_OUT | 106 | |
+| CONSUL_IN | 107 | |
+| MUX_SYLLABLE | 108 | |
+| CONS_CAN_PRINT | 110 | |
+| CONS_HAS_INPUT | 111 | |
+| CONS_READY | 113 | |
+| vt_cbuf | 115 | |
+| vt_cptr | 116 | |
+| attached_console | 125 | |
+| tty_line | 172 | |
+| kadopam_mem | 197 | |
+| dks_terminals | 206 | |
+| cons_is_printing | 1606 | |
+
+=== КЛЮЧЕВЫЕ КОНСТАНТЫ / #define ===
+| Имя | Значение | Стр |
+|-----|----------|-----|
+| TTY_MAX | 24              /* Serial TTY li... | 36 |
+| LINES_MAX | TTY_MAX + 2     /* Including par... | 37 |
+| TTY_UNICODE_CHARSET | 0 | 175 |
+| TTY_KOI7_JCUKEN_CHARSET | (1<<UNIT_V_UF) | 176 |
+| TTY_KOI7_QWERTY_CHARSET | (2<<UNIT_V_UF) | 177 |
+| TTY_RAW_CHARSET | (3<<UNIT_V_UF) | 178 |
+| TTY_CHARSET_MASK | (3<<UNIT_V_UF) | 179 |
+| TTY_OFFLINE_STATE | 0 | 180 |
+| TTY_TELETYPE_STATE | (1<<(UNIT_V_UF+2)) | 181 |
+| TTY_VT340_STATE | (2<<(UNIT_V_UF+2)) | 182 |
+| TTY_CONSUL_STATE | (3<<(UNIT_V_UF+2)) | 183 |
+| TTY_STATE_MASK | (3<<(UNIT_V_UF+2)) | 184 |
+| TTY_DESTRUCTIVE_BSPACE | 0 | 185 |
+| TTY_AUTHENTIC_BSPACE | (1<<(UNIT_V_UF+4)) | 186 |
+| TTY_BSPACE_MASK | (1<<(UNIT_V_UF+4)) | 187 |
+| TTY_CMDLINE_MASK | (1<<(UNIT_V_UF+5)) | 188 |
+| TTY_INVERSE_READY | (1<<(UNIT_V_UF+6)) | 189 |
+| TTY_MUX_MODE | (1<<(UNIT_V_UF+7)) | 190 |
+| TTY_DKS_MODE | (1<<(UNIT_V_UF+8)) | 191 |
+| DIRECT |  | 1526 |
+| TT_CLEAR(x,y) | x &= ~(y) | 1528 |
+| TT_SET(x,y) | x \|= (y) | 1529 |
+| TT_SET(x,y) | x &= ~(y) | 1531 |
+| TT_CLEAR(x,y) | x \|= (y) | 1532 |
+
+=== ФУНКЦИИ ===
+| Имя | Строки | Назначение |
+|-----|--------|------------|
+| tomtk2 | 51-64 |  |
+| process | 65-217 |  |
+| dks_register | 218-280 | kadopam_mem[0156] = адрес буфера S-терминала |
+| dks_poll | 281-318 | Generate interrupt when a character is received |
+| reset_line | 319-326 |  |
+| tty_reset | 327-351 |  |
+| vt_clk | 352-473 | Bit 19 of GRP, should be <tty_rate> Hz |
+| tty_setmode | 474-550 |  |
+| tty_attach | 551-599 | Where <port> is the port number for telnet, e.g. 4199. |
+| tty_detach | 600-604 |  |
+| tty_showrate | 605-609 |  |
+| tty_showturbo | 610-614 |  |
+| tty_setrate | 615-629 |  |
+| tty_setturbo | 630-719 |  |
+| tty_send | 720-730 |  |
+| vt_putc | 731-748 | Sending a character to a terminal with the given number. |
+| vt_puts | 749-771 | Sending a string to a terminal with the given number. |
+| vt_send | 772-845 | Videoton-340 employed single byte control codes rather than ESC sequences. |
+| vt_print | 846-892 | Handling output to all connected terminals. |
+| tt_print | 893-940 |  |
+| unicode_to_koi7 | 941-984 | Returns -1 if unsuccessful. |
+| cmd_set | 985-1035 | Set command |
+| cmd_show | 1036-1080 | Show command |
+| cmd_exit | 1081-1120 | Exit command |
+| lookup_cmd | 1121-1136 | Find command routine |
+| cmd_help | 1137-1167 | Help command |
+| vt_cmd_exec | 1168-1195 | Executing a command. |
+| vt_cmd_loop | 1196-1267 | Command line interface mode. |
+| vt_getc | 1268-1335 | Returns -1 if there is no char to input. |
+| vt_kbd_input_unicode | 1336-1372 | If no input, returns -1. |
+| vt_kbd_input_koi7 | 1373-1424 | Semicolon is }, quote is \|. |
+| odd_parity | 1425-1436 |  |
+| vt_fix | 1437-1451 | unless the mode is RAW. |
+| getsym | 1452-1468 | Receive a character (in KOI-7) from a line. |
+| vt_receive | 1469-1537 | Handling input from all connected terminals. |
+| tt_receive | 1538-1594 | Input from Baudot teletypes. |
+| vt_is_idle | 1595-1599 | SIMH should not enter idle mode until they are. |
+| tty_query | 1600-1607 |  |
+| consul_print | 1608-1636 |  |
+| consul_receive | 1637-1662 |  |
+| consul_read | 1663-1669 |  |
+| mux_read | 1670-1676 |  |
+| mux_event | 1677-1681 |  |
+| mux_send | 1682-1710 |  |
+| mux_receive | 1711-1734 |  |
+| mux_clear | 1735-1744 |  |

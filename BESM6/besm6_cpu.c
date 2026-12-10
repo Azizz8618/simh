@@ -51,6 +51,8 @@
  * 13) A lot of comments in Russian (UTF-8).
  */
 #include "besm6_defs.h"
+#include "besm6_gp.h"
+#include "besm6_rpg.h"
 
 
 t_value memory [MEMSIZE];
@@ -302,6 +304,7 @@ DEVICE *sim_devices[] = {
     &tty_dev,       /* терминалы - телетайпы, видеотоны, "Консулы" */
     &dks_dev,       /* КАДОПАМ и ДКС */
     &osa_dev,       /* АС-6: связь с ЕС ЭВМ (ОСА) */
+    &gp_dev,        /* БЕНСОН: графопостроитель, ГРП разряд 18 */
     0
 };
 
@@ -543,14 +546,21 @@ static void cmd_002 ()
         /* Запись в регистры защиты */
         mmu_setprotection (Aex & 3, ACC);
         break;
+    case 034:
+        /* РЕГ '34': ДУДКА пишет маски ПРП/ГРП (Six words in ВХОД).
+         * Это не команда устройству: rukava.be:404,536. */
+        gp_config_write (ACC);
+        break;
     case 036:
         /* Запись в маску главного регистра прерываний */
         MGRP = ACC;
+        gp_trace_irq ("РЕГ 036 MGRP", ACC, MGRP, 0);
         break;
     case 037:
         /* Clearing the main interrupt register: */
         /* it is impossible to clear wired (stateless) bits this way */
         GRP &= ACC | GRP_WIRED_BITS;
+        gp_trace_irq ("РЕГ 037 GRP clear", ACC, GRP, MGRP);
         break;
     case 64: case 65: case 66: case 67: case 68: case 69: case 70: case 71:
     case 72: case 73: case 74: case 75: case 76: case 77: case 78: case 79:
@@ -581,6 +591,10 @@ static void cmd_002 ()
     case 0237:
         /* Чтение главного регистра прерываний */
         ACC = GRP;
+        break;
+    case 0240:
+        /* РЕГ '240': очередное слово от БЕНСОНа на сумматор (dudka.be:265). */
+        ACC = gp_data_read ();
         break;
     default:
         if ((Aex & 0340) == 0140) {
@@ -690,6 +704,7 @@ static uint32 readmap[32768], writemap[32768];
         break;
     case 070:
 	/* ES printer output: not connected */
+        besm6_debug(">>> ES print: %016llo", ACC);
 	break;
     case 0140:
         /* Запись в регистр телеграфных каналов */
@@ -715,22 +730,29 @@ static uint32 readmap[32768], writemap[32768];
     case 0153:
         /* гашение аппаратуры сопряжения с терминалами */
         mux_clear ();           /* ACC is ignored */
-        memory[077023] = SET_PARITY(1LL<<47, PARITY_NUMBER);
-        memory[076774] = SET_PARITY(00101010101010101LL, PARITY_NUMBER);
-        /* With КАДОПАМ there is no mux, and ПРП 6 belongs to КРК channel 2. */
-        if (dks_dev.flags & DEV_DIS)
-            MPRP |= 040;
+        /* ШКАС/АСОТ and МПРП E7|E6: OS (ГЕНС1) owns them; do not poke. */
         break;
     case 0154: case 0155:
         /*
          * Punchcard output: the two selected bits control the motor
-         * and the culling mechanism.
+         * and the culling mechanism.  With the НИТИ (БЕНСОН-501)
+         * interface enabled (УВВ '155 bit 22, benson.be:116) the same
+         * address switches the plotter line instead.
          */
+        if ((Aex & 1) && gp_niti_active ()) {
+            gp_niti_control ((uint32) ACC);
+            break;
+        }
         pi_control (Aex & 1, (uint32) ACC & 011);
         break;
     case 0160:  case 0161:  case 0162: case 0163:
     case 0164:  case 0165:  case 0166: case 0167:
-        /* Punchcard output: activating the punching solenoids, 20 at a time. */
+        /* Punchcard output: activating the punching solenoids, 20 at a time.
+         * НИТИ: '164/'165 несут байты элемента БЕНСОНа (benson.be:72,80,266,270). */
+        if (gp_niti_active () && (Aex & 7) >= 4 && (Aex & 7) <= 5) {
+            gp_niti_byte (Aex, ACC);
+            break;
+        }
         pi_write (Aex & 7, (uint32) ACC & BITS(20));
         break;
     case 0170: case 0171:
@@ -738,7 +760,12 @@ static uint32 readmap[32768], writemap[32768];
         pl_control (Aex & 1, (uint32) ACC & BITS(8));
         break;
     case 0172: case 0173:
-        besm6_debug(">>> Potential plotter output: %03o", (uint32) ACC & BITS(8));
+        /* БЕНСОН: очередное слово данных [аналог NASA, БЕНСОН-501]. */
+        gp_data_write (ACC);
+        break;
+    case 01210: case 01211: case 01215: case 01216: case 01217:
+        /* ЭК совместимости со стендом dispak/niti (extra.c). */
+        gp_extra (Aex & 07777, ACC, &ACC);
         break;
     case 0174: case 0175:
         /* Выдача кода в пульт оператора */
@@ -787,8 +814,15 @@ static uint32 readmap[32768], writemap[32768];
         longjmp (cpu_halt, STOP_UNIMPLEMENTED);
         break;
     case 04020: case 04021: case 04022: case 04023:
-        /* TODO: считывание слога в режиме имитации
-         * внешнего обмена */
+        /*
+         * Считывание слога в режиме имитации внешнего обмена.
+         * '4023 — опрос состояния ГП в ТРУБКЕ (trubka.be:106):
+         * с НИТИ-интерфейсом отвечает готовностью БЕНСОНа.
+         */
+        if (Aex == 04023 && gp_niti_active ()) {
+            ACC = gp_niti_status (04023);
+            break;
+        }
         longjmp (cpu_halt, STOP_UNIMPLEMENTED);
         break;
     case 04030:
@@ -810,6 +844,7 @@ static uint32 readmap[32768], writemap[32768];
         break;
     case 04070:
 	/* ES printer status: not ready */
+        besm6_debug("<<< ES printer read");
 	ACC = 01000;
 	break;
     case 04100:
@@ -818,9 +853,11 @@ static uint32 readmap[32768], writemap[32768];
         //	readmap[PC]++;	if (++totreads % 10000 == 0) dump("R", readmap);
         break;
     case 04102:
-        /* Опрос сигналов готовности перфокарт и перфолент */
-/*              besm6_debug("Reading punchcard/punchtape READY @%05o", PC);*/
+        /* Опрос сигналов готовности перфокарт и перфолент.
+         * Разряд 13 — готовность ГП (гп1) при НИТИ-интерфейсе. */
         ACC = READY2;
+        if (gp_niti_ready13 ())
+            ACC |= 0100000000;    /* разряд 13 (гп1) */
         break;
     case 04103: case 04104: case 04105: case 04106:
         /* Опрос состояния лентопротяжных механизмов. */
@@ -854,13 +891,17 @@ static uint32 readmap[32768], writemap[32768];
         break;
     case 04160: case 04161: case 04162: case 04163:
     case 04164: case 04165: case 04166: case 04167:
-        /* Punchcard output: reading a punched line for checking, 20 bit at a time */
+        /* Punchcard output: reading a punched line for checking, 20 bit at a time.
+         * НИТИ: '4164/'4165 — эхо байтов, '4166 — состояние ГП (benson.be:129). */
+        if (gp_niti_active () && (Aex & 7) >= 4 && (Aex & 7) <= 6) {
+            ACC = gp_niti_status (Aex);
+            break;
+        }
         ACC = pi_read (Aex & 7);
         break;
     case 04170: case 04171: case 04172: case 04173:
-        /* TODO: считывание контрольного кода
-         * строки перфоленты */
-        longjmp (cpu_halt, STOP_UNIMPLEMENTED);
+        /* РПГ на канале ПЛ: ненулевой ответ означает затор пера. */
+        ACC = rpg_jam ();
         break;
     case 04174: case 04175:
         /* Считывание кода с пульта оператора */
@@ -1502,6 +1543,12 @@ void cpu_one_inst ()
     case 0210:                                      /* э21 */
     stop_as_extracode:
             Aex = ADDR (addr + M[reg]);
+            if (sim_log && opcode == 050 && Aex >= 01200 && Aex <= 01237) {
+                fprintf (sim_log,
+                    "*** TRACE GP-EK050 PC=%05o Aex=%05o ACC=%016o "
+                    "M3=%05o M16=%05o\n", PC, Aex, (unsigned) ACC,
+                    (unsigned) M[3], (unsigned) M[16]);
+            }
             if (! sim_deb && sim_log && cpu_dev.dctrl && opcode != 075) {
                 /* Если включен console log и cpu debug,
                  * но нет console debug, то печатаем только экстракоды.
@@ -1653,6 +1700,7 @@ void cpu_one_inst ()
         break;
     case 0320:                                      /* выпр, iret */
         Aex = addr;
+        gp_trace_irq ("ВЫПР interrupt return", PC, M[(reg & 3) | 030], M[SPSW]);
         if (! IS_SUPERVISOR (RUU)) {
             longjmp (cpu_halt, STOP_BADCMD);
         }
@@ -1976,6 +2024,14 @@ t_stat sim_instr (void)
             redraw_panel = 0;
         }
 
+        /* 18Р is an INTERNAL interrupt: ВНУПР at 0500₈.  The guest OS reads
+         * ГРП, clears the bit and dispatches through обвнп1+30 itself. */
+        if (! iintr && ! (RUU & RUU_RIGHT_INSTR) &&
+            ! (M[PSW] & PSW_INTR_DISABLE) && (GRP & MGRP & GRP_GP)) {
+            gp_trace_irq ("GRP18 -> op_int_1 0500", GRP, MGRP, PC);
+            op_int_1 ("БЕНСОН: ГРП разряд 18");
+        }
+
         if (PRP & MPRP) {
             /* There are interrupts pending in the peripheral
              * interrupt register */
@@ -2001,11 +2057,55 @@ t_stat sim_instr (void)
  * and matching the available software binaries.
  * Some installations used 50 Hz with a modified OS
  * for a better user time/system time ratio.
+ *
+ * SET CLK SPEED=n runs the whole model n times faster than wall
+ * time: the CPU budget per wall second, the 250 Hz timer, the
+ * slow clock and the OS scheduling quanta all scale together, so
+ * the model-time behaviour of the OS is unchanged - only the
+ * model-to-wall mapping moves.  A terminal query that takes ~110
+ * ms of OS work at real-time speed finishes in ~110/n ms of wall
+ * time.  Time-of-day and job accounting advance n times faster
+ * relative to the wall clock.
  */
+static int clk_mult = 1;                /* model-time multiplier */
+
+extern UNIT clocks[];                   /* defined below fast_clk */
+
+t_stat clk_set_speed (UNIT *u, int32 val, CONST char *cptr, void *desc)
+{
+    t_stat r;
+    int32 n;
+
+    if (cptr == NULL || *cptr == 0)
+        return SCPE_ARG;
+    n = (int32) get_uint (cptr, 10, 16, &r);
+    if (r != SCPE_OK || n < 1)
+        return SCPE_ARG;
+    clk_mult = (int) n;
+    /* Re-init the calibration so the new pace starts on the next tick. */
+    tmr_poll = sim_rtcn_init (clocks[0].wait, 0);
+    return SCPE_OK;
+}
+
+t_stat clk_show_speed (FILE *st, UNIT *u, int32 val, CONST void *desc)
+{
+    fprintf (st, "speed=%d%s", clk_mult,
+             clk_mult == 1 ? " (real time)" : " (overclocked)");
+    return SCPE_OK;
+}
+
+MTAB clk_mtab[] = {
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "SPEED", "SPEED=n",
+      &clk_set_speed, &clk_show_speed, NULL,
+      "Model-time multiplier 1-16: run the machine n times faster than the wall clock" },
+    { 0 }
+};
+
 t_stat fast_clk (UNIT * this)
 {
     static unsigned counter;
     static unsigned tty_counter;
+    int tps = CLK_TPS * clk_mult;
 
     ++counter;
     ++tty_counter;
@@ -2031,14 +2131,14 @@ t_stat fast_clk (UNIT * this)
     /* Baudot TTYs are synchronised to the main timer rather than the
      * serial line clock. Their baud rate is 50.
      */
-    if (tty_counter == CLK_TPS/50) {
+    if (tty_counter == (unsigned)(CLK_TPS/50)) {
         tt_print();
         tt_receive();
         tty_counter = 0;
     }
 
-    tmr_poll = sim_rtcn_calb (CLK_TPS, 0);              /* calibrate clock */
-    return sim_activate_after (this, 1000000/CLK_TPS);  /* reactivate unit */
+    tmr_poll = sim_rtcn_calb (tps, 0);                  /* calibrate clock */
+    return sim_activate_after (this, 1000000/tps);      /* reactivate unit */
 }
 
 UNIT clocks[] = {
@@ -2059,7 +2159,7 @@ t_stat clk_reset (DEVICE * dev)
 }
 
 DEVICE clock_dev = {
-    "CLK", clocks, NULL, NULL,
+    "CLK", clocks, NULL, clk_mtab,
     1, 0, 0, 0, 0, 0,
     NULL, NULL, &clk_reset,
     NULL, NULL, NULL, NULL,
