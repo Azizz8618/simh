@@ -2422,7 +2422,12 @@ int topif_trap_service (int32 code)
                    topif_state_name (s->state));
         return 1;
         }
-    if (code != 0376 || (R[0] & 0177700) != (s->cell_state & 0177700))
+    /* TRAP 0375 is KRULE-START (ZBAERR.DOC #21, -3). It must enter the
+     * same TOP dialog path as TRAP 0376 module entry; otherwise RT-11
+     * consumes it and no KRULE dialog is ever opened. */
+    if (code != 0375 && code != 0376)
+        return 0;
+    if ((R[0] & 0177700) != (s->cell_state & 0177700) && code != 0375)
         return 0;
     topif_record (s, (int32) (R[0] & 0177777), 0, TOP_DIR_READ,
                   TOP_SRC_BP, (uint16) s->cell_state, TOP_RESP_OK);
