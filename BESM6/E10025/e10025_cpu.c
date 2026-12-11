@@ -263,6 +263,30 @@ return 1;
    iopageR in pdp11_io.c:95). The RT-11 boot ROM probes 0160000 with
    MOV (R4),(R4) to size memory and expects that trap through vector 000004;
    returning zero silently moved the monitor base. */
+/* FODOS STARTF scans RAM words through guest addresses 0170000-0171777
+   (trace: R1 = 0170310, 0170320, 0171070 at PC 134250/134252/134266; the same
+   cells are ordinary RAM operands in the original TBLSWP.MAC).  This emulator
+   maps every guest PA >= IO_VABASE to the I/O page, so those reads used to
+   abort with TRAP_NXM and print "?MON-F-Trap to 4 134252".  The boot block's
+   own probes below are a measured exception: they require NXM through vector
+   000004, and returning data there moves the monitor base before FODOS starts.
+   Every other unanswered read returns the emulator's guest RAM word at that
+   address.  This is an ASSUMED compatibility behavior for FODOS, not a
+   documented hardware register contract. */
+static const int32 fodos_boot_nxm[] = {
+    0160000, 0172032, 0172540, 0177746, 0177760
+    };
+
+static int fodos_boot_probe (int32 pa)
+{
+uint32 i;
+
+for (i = 0; i < sizeof (fodos_boot_nxm) / sizeof (fodos_boot_nxm[0]); i++)
+    if (pa == fodos_boot_nxm[i])
+        return 1;
+return 0;
+}
+
 static int32 io_dispatch_missing (int32 pa, int32 write)
 {
 uint32 pa22 = guest_io_pa (pa);
@@ -287,8 +311,11 @@ if (pa >= IO_VABASE) {
     if (assumed_io_read (pa, &assumed))
         return assumed & DMASK;
     if (io_dispatch_missing (pa, 0)) {
-        set_trap (TRAP_NXM);
-        return 0;
+        if (fodos_boot_probe (pa)) {
+            set_trap (TRAP_NXM);
+            return 0;
+            }
+        return mem_read_word (pa) & DMASK;
         }
     return chan_read_io (guest_io_pa (pa), 0) & DMASK;
     }
