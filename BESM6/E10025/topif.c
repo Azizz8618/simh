@@ -8,6 +8,7 @@
  */
 
 #include "topif.h"
+#include "sri.h"
 #include "e10025_io_lib.h"
 #include "sim_console.h"
 #include <string.h>
@@ -1787,6 +1788,95 @@ static void topif_bridge_apply (uint32 tag, uint32 a, uint32 b, uint32 c,
                   TOP_SRC_BP, (uint16) flags, TOP_RESP_BRIDGE);
 }
 
+
+/* FODOS EMT375 CHAN=0 CODE=8 (w0=004000) service.
+ *
+ * FODOS STARTF uses EMT375 with CHAN=0/CODE=8 to read the FP/SRI status:
+ * the answer is latched in the BPODR register (166122) and signalled through
+ * BP channel B interrupt (vector 324), with status in BPSRA (166124).  The
+ * descriptor is BLK/BUF/WCNT/CRTN from the RT-11 .READ macro.  Without this
+ * service the call falls to TRAP and FODOS prints "?MON-F-Dir io err 002372".
+ *
+ * The exact six-word answer pattern is taken from the guest comparison at
+ * M[003032] observed in the original DK0.DK boot.  Status bits FEDF(4000),
+ * FMHT(2000) and TRA(200) follow FP_FACTS.md.  This is an ASSUMED compatibility
+ * behavior, not a documented hardware contract.  FODOS375=off restores the
+ * committed disposition for tests. */
+static int topif_fodos375_mode = 1;     /* 0=off, 1=fp answer (default) */
+static const char *topif_fodos375_names[] = { "off", "fp", NULL };
+
+static void topif_fodos375_init (void)
+{
+    const char *env;
+    int i;
+
+    env = getenv ("FODOS375");
+    if (env == NULL || *env == '\0')
+        return;
+    for (i = 0; topif_fodos375_names[i] != NULL; i++)
+        if (strcasecmp (env, topif_fodos375_names[i]) == 0) {
+            topif_fodos375_mode = i;
+            return;
+            }
+    }
+
+static const uint16 fodos375_answer_blk6[6] = {
+    0100040u, 0000000u, 0075273u, 0000400u, 0003030u, 0000000u
+    };
+static const uint16 fodos375_answer_blk40[6] = {
+    0005045u, 0000000u, 0000000u, 0000000u, 0000000u, 0000000u
+    };
+#define FODOS375_FP_STATUS  006200u       /* FEDF + FMHT + TRA */
+
+static int topif_fodos375_service (void)
+{
+    int32 ptr = R[0] & 0177777;
+    uint16 w0, blk, buf, wc, crtn;
+    const uint16 *answer;
+    int i;
+
+    topif_fodos375_init ();
+    if (topif_fodos375_mode == 0)
+        return 0;
+    if (ptr < 010000 || ptr > 0177776)
+        return 0;
+    w0 = (uint16) (ReadW (ptr) & 0177777);
+    if (w0 != 004000u)                       /* CHAN=0, CODE=8 only */
+        return 0;
+
+    blk  = (uint16) (ReadW ((ptr + 2) & 0177777) & 0177777);
+    buf  = (uint16) (ReadW ((ptr + 4) & 0177777) & 0177777);
+    wc   = (uint16) (ReadW ((ptr + 6) & 0177777) & 0177777);
+    crtn = (uint16) (ReadW ((ptr + 8) & 0177777) & 0177777);
+    answer = (blk == 0000040u)? fodos375_answer_blk40: fodos375_answer_blk6;
+
+    sim_debug (TOP_DEB_STATE, &top_dev,
+               "TOP EMT375 FODOS ptr=%06o w0=%06o blk=%06o buf=%06o wc=%06o "
+               "crtn=%06o\n",
+               (unsigned) ptr, (unsigned) w0, (unsigned) blk, (unsigned) buf,
+               (unsigned) wc, (unsigned) crtn);
+
+    /* Deliver the answer through the documented BPODR/BPSRA/IRQ path. */
+    sri_state.bp_reg[SRI_OFF_BPODR_W / 2u] = answer[0];
+    sri_state.bp_reg[SRI_OFF_BPSRA / 2u] = FODOS375_FP_STATUS;
+    sri_state.enabled[SRI_SRC_BP][0] = 1;
+    sri_state.enabled[SRI_SRC_BP][1] = 1;
+    sri_state.bp_reg[SRI_OFF_BPIMA / 2u] = 0177777u;
+    if ((FODOS375_FP_STATUS & SRI_SURROGATE_STATUS_TRA) != 0)
+        sri_assert_request (&sri_state, SRI_SRC_BP, 1);      /* vector 324 */
+
+    /* Also fill the guest buffer for FODOS's synchronous status scan. */
+    for (i = 0; i < 6; i++)
+        WriteW ((buf + 2 * i) & 0177777, answer[i]);
+    WriteW ((buf + 12) & 0177777, FODOS375_FP_STATUS);
+
+    R[0] = 0;
+    R[1] = wc;
+    C = 0;
+    Z = 1;
+    return 1;
+    }
+
 int topif_emt_service (int32 code)
 {
     top_state_t *s = &top_state;
@@ -1825,6 +1915,8 @@ int topif_emt_service (int32 code)
                    (unsigned) (ReadW (dp) & 0177777),
                    (unsigned) (ReadW ((dp + 2) & 0177777) & 0177777));
         }
+    if (code == 0375 && topif_fodos375_service ())
+        return 1;
     /* ASSUMED CHIP answer for 020324 EMT 342.  The gate requires R0=010074,
      * R1=000013 and the +0/+4 words of the descriptor whose base is in R2
      * (006050 in the trace), so a call from any other program keeps its normal
