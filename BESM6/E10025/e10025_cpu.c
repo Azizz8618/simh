@@ -344,8 +344,11 @@ static int32 ReadB (int32 pa)
 pa &= VAMASK;
 if (pa >= IO_VABASE) {
     if (io_dispatch_missing (pa, 0)) {
-        set_trap (TRAP_NXM);
-        return 0;
+        if (fodos_boot_probe (pa)) {
+            set_trap (TRAP_NXM);
+            return 0;
+            }
+        return mem_read_byte (pa) & 0377;
         }
     return chan_read_io (guest_io_pa (pa), 1) & 0377;
     }
