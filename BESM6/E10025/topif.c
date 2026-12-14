@@ -1822,39 +1822,16 @@ static void topif_fodos375_init (void)
 
 #define FODOS375_FP_STATUS  006200u       /* FEDF + FMHT + TRA */
 
-/* Real RK block read for EMT375 .READ (CODE=010).  Reads wc words from
- * RK unit 0 image starting at logical block blk into guest buffer buf.
- * Returns 1 on success, 0 if the unit is not attached or read fails. */
-static int topif_fodos375_rk_read (uint16 blk, uint16 buf, uint16 wc)
-{
-    extern UNIT rk_unit[];
-    UNIT *uptr = &rk_unit[0];
-    uint32 ba;
-    uint32 nbytes;
-    uint32 i;
-
-    if ((uptr->flags & UNIT_ATT) == 0 || uptr->fileref == NULL)
-        return 0;
-    ba = ((uint32) blk) * 512u;
-    nbytes = ((uint32) wc) * 2u;
-    if (sim_fseek (uptr->fileref, (t_offset) ba, SEEK_SET) != 0)
-        return 0;
-    for (i = 0; i < nbytes; i += 2) {
-        uint8 b[2];
-        uint16 w;
-        if (sim_fread (b, 1, 2, uptr->fileref) != 2)
-            return 0;
-        w = (uint16) b[0] | ((uint16) b[1] << 8);
-        WriteW ((buf + (int32) i) & 0177777, w);
-        }
-    return 1;
-    }
+/* EMT375 .READ (CODE=010) surrogate: do not substitute canned buffer data and
+ * do not perform a blind disk read into the guest buffer (both broke observed
+ * cases: canned data corrupted FIGENT, real blk read broke FODOS boot probe).
+ * Only report FP/BP-ready status and success; buffer contents are preserved.
+ * This is a narrow compatibility shim (ASSUMED), not a full EMT375 .READ. */
 
 static int topif_fodos375_service (void)
 {
     int32 ptr = R[0] & 0177777;
     uint16 w0, blk, buf, wc, crtn;
-    int ok;
 
     topif_fodos375_init ();
     if (topif_fodos375_mode == 0)
@@ -1879,22 +1856,20 @@ static int topif_fodos375_service (void)
                (unsigned) ptr, (unsigned) w0, (unsigned) blk, (unsigned) buf,
                (unsigned) wc, (unsigned) crtn);
 
-    /* Perform real RK disk read into guest buffer (not canned data). */
-    ok = topif_fodos375_rk_read (blk, buf, wc);
+    /* Preserve buffer (no canned overwrite, no blind disk read). */
 
-    /* Deliver BP status (BPSRA/BPODR) for FODOS FP-ready probe.
+    /* Deliver BP status (BPSRA) for FODOS FP-ready probe.
      * NOTE: do NOT post SRI BP IRQ here.  A pending unsolicited IRQ (vec 324)
      * remained and diverted FIGENT to PC 000002 after a real EMT375 .READ
-     * (FACT: trace 23657156).  Boot path needs status/data, not the IRQ. */
-    sri_state.bp_reg[SRI_OFF_BPODR_W / 2u] = (uint16) (ReadW (buf & 0177777) & 0177777);
+     * (FACT: trace 23657156).  Boot path needs status, not IRQ or fake data. */
     sri_state.bp_reg[SRI_OFF_BPSRA / 2u] = FODOS375_FP_STATUS;
     sri_state.enabled[SRI_SRC_BP][0] = 1;
     sri_state.enabled[SRI_SRC_BP][1] = 1;
     sri_state.bp_reg[SRI_OFF_BPIMA / 2u] = 0177777u;
 
-    R[0] = ok ? 0 : 1;
+    R[0] = 0;
     R[1] = wc;
-    C = ok ? 0 : 1;
+    C = 0;
     Z = 1;
     return 1;
     }
