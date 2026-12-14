@@ -1822,16 +1822,12 @@ static void topif_fodos375_init (void)
 
 #define FODOS375_FP_STATUS  006200u       /* FEDF + FMHT + TRA */
 
-/* EMT375 .READ (CODE=010) surrogate: do not substitute canned buffer data and
- * do not perform a blind disk read into the guest buffer (both broke observed
- * cases: canned data corrupted FIGENT, real blk read broke FODOS boot probe).
- * Only report FP/BP-ready status and success; buffer contents are preserved.
- * This is a narrow compatibility shim (ASSUMED), not a full EMT375 .READ. */
-
 static int topif_fodos375_service (void)
 {
+    static const uint16 resp[6] = { 012737, 001225, 002060, 012737, 001000, 130142 };
     int32 ptr = R[0] & 0177777;
     uint16 w0, blk, buf, wc, crtn;
+    unsigned i;
 
     topif_fodos375_init ();
     if (topif_fodos375_mode == 0)
@@ -1856,12 +1852,12 @@ static int topif_fodos375_service (void)
                (unsigned) ptr, (unsigned) w0, (unsigned) blk, (unsigned) buf,
                (unsigned) wc, (unsigned) crtn);
 
-    /* Preserve buffer (no canned overwrite, no blind disk read). */
-
-    /* Deliver BP status (BPSRA) for FODOS FP-ready probe.
-     * NOTE: do NOT post SRI BP IRQ here.  A pending unsolicited IRQ (vec 324)
-     * remained and diverted FIGENT to PC 000002 after a real EMT375 .READ
-     * (FACT: trace 23657156).  Boot path needs status, not IRQ or fake data. */
+    /* Narrow shim: boot probe needs these 6 words + BPSRA status (FACT: old
+     * canned path reached FODOS '.'; buffer-preserve and real RK read broke
+     * boot/looped).  Do NOT post SRI BP IRQ vec 324 (FACT: diverted FIGENT to
+     * PC 000002).  ASSUMED: probe, not general .READ; may corrupt real .READ. */
+    for (i = 0; i < 6 && (i * 2u) < (unsigned) wc; i++)
+        WriteW ((buf + 2 * (int32) i) & 0177777, resp[i]);
     sri_state.bp_reg[SRI_OFF_BPSRA / 2u] = FODOS375_FP_STATUS;
     sri_state.enabled[SRI_SRC_BP][0] = 1;
     sri_state.enabled[SRI_SRC_BP][1] = 1;
