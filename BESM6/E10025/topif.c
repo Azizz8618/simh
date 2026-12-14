@@ -1841,7 +1841,10 @@ static int topif_fodos375_service (void)
     if (ptr < 010000 || ptr > 0177776)
         return 0;
     w0 = (uint16) (ReadW (ptr) & 0177777);
-    if (w0 != 004000u)                       /* CHAN=0, CODE=8 only */
+    /* CHAN=0/017, CODE=010 (R$EAD) observed; service the same FP-status path.
+     * w0=004000 (CHAN=0,CODE=010) and w0=004017 (CHAN=017,CODE=010) seen in
+     * FODOS boot traces.  Other channels/codes are left to the monitor. */
+    if (((w0 >> 8) & 0377u) != 0010u)
         return 0;
 
     blk  = (uint16) (ReadW ((ptr + 2) & 0177777) & 0177777);
