@@ -74,7 +74,10 @@ enum top_off {
      * FACT: STAB1/STAB2 bit meanings per docs/text/TSTOWS.txt §4.1/4.2.
      * HYPOTHESIS: STAA1/STAA2 address/bit map (see plan). */
     TOP_OFF_PLANT_SEL  = 0140,
-    TOP_OFF_PLANT_VAL  = 0142
+    TOP_OFF_PLANT_VAL  = 0142,
+    /* P-B: plant lift-position cells. */
+    TOP_OFF_TRPSAV     = 0144,   /* TRPSAV at 360octal */
+    TOP_OFF_LIFTPOS    = 0146    /* LIFTPOS at MEMORY 010052q */
     };
 
 /* Documented status bits.  Bits not listed here are UNKNOWN and stay zero. */
@@ -341,6 +344,8 @@ typedef struct {
     uint16 irq_level;
     uint16 fact_topic;                          /* selected metadata topic */
     uint16 plant_topic;                         /* P-B: selected plant word (STAB/STAA) */
+    uint16 trpsav;                              /* P-B: trap processor save word, addr 360octal */
+    uint16 lifpos;                              /* P-B: MEMORY cell offset 010052q */
     uint32 descriptor_ptr;
     uint16 descriptor_active;
     uint16 descriptor_status;

@@ -1243,6 +1243,10 @@ t_stat topif_rd (int32 *data, int32 pa, int32 access)
         }
     else if (off == TOP_OFF_PLANT_SEL)
         value = s->plant_topic;
+    else if (off == TOP_OFF_TRPSAV)
+        value = s->trpsav;
+    else if (off == TOP_OFF_LIFTPOS)
+        value = s->lifpos;
     else if (off == TOP_OFF_BRIDGE)
         value = (uint16) (topif_bridge_online ()? 1: 0);
     else if (off == TOP_OFF_BRIDGE_CALL)
@@ -1359,6 +1363,19 @@ t_stat topif_wr (int32 data, int32 pa, int32 access)
         } else {
             resp = TOP_RESP_UNKNOWN_BITS;
         }
+        break;
+    case TOP_OFF_TRPSAV:
+        /* P-B: write TRPSAV (trrap processor save word, addr 360octal).
+         * Lift position bits 0-3, error bit 4.  Set before elevator ride,
+         * cleared on successful completion.  Read by ARRANCE plant check. */
+        s->trpsav = value;
+        break;
+    case TOP_OFF_LIFTPOS:
+        /* P-B: write LIFTPOS (MEMORY cell offset 010052q).
+         * Lift position for plant check comparison with hardware counter.
+         * If EFU not reported, LIFTPOS from MEMORY is compared with hardware
+         * counter in STAB1 bits 2-5.  On match, position in TRPSAV is used. */
+        s->lifpos = value;
         break;
     default:
         break;
