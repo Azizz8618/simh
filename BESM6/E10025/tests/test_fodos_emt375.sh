@@ -111,6 +111,16 @@ fu_err=$(grep -c 'Dir io err' "$con_full" 2>/dev/null | tr -d '\n')
 [ "$fu_err" -eq 0 ] || fail full "?MON-F-Dir io err still printed"
 echo 'PASS[full]: full path removes the error'
 
+# P2 regression guard: no simulator halt/crash during boot modes.
+for mode in bpodr full; do
+    con="$work/con_${mode}.log"
+    halt_n=$(grep -c 'Simulation stopped' "$con" 2>/dev/null | tr -d '\n')
+    pc44132_n=$(grep -c 'PC: 44132' "$con" 2>/dev/null | tr -d '\n')
+    [ "$halt_n" -eq 0 ] || fail nohalt "$mode: unexpected Simulation stopped ($halt_n)"
+    [ "$pc44132_n" -eq 0 ] || fail nohalt "$mode: overlay/0126144 crash signature PC 44132 ($pc44132_n)"
+done
+echo 'PASS[nohalt]: no Simulation stopped / PC 44132 crash signature'
+
 disk_hash_after=$(sha256sum "$disk_src" | awk '{print $1}')
 [ "$disk_hash_before" = "$disk_hash_after" ] || fail disk 'original DK0.DK changed'
 echo 'PASS[disk]: original DK0.DK checksum unchanged'

@@ -131,6 +131,13 @@ echo 'PASS[emt375]: error removed with 15IE terminal attached'
 [ "$prompt_n" -gt 0 ] || fail prompt "FODOS monitor prompt '.' not reached"
 echo 'PASS[prompt]: FODOS reached monitor prompt with 15IE terminal'
 
+# P2 regression guard: emulator/overlay crash must not appear during boot.
+halt_n=$(grep -c 'Simulation stopped' "$con" 2>/dev/null | tr -d '\n')
+pc44132_n=$(grep -c 'PC: 44132' "$con" 2>/dev/null | tr -d '\n')
+[ "$halt_n" -eq 0 ] || fail halt "unexpected Simulation stopped in console ($halt_n)"
+[ "$pc44132_n" -eq 0 ] || fail halt "overlay/0126144 crash signature PC 44132 present ($pc44132_n)"
+echo 'PASS[nohalt]: no Simulation stopped / PC 44132 crash signature'
+
 disk_hash_after=$(sha256sum "$disk_src" | awk '{print $1}')
 [ "$disk_hash_before" = "$disk_hash_after" ] || fail disk 'original DK0.DK changed'
 echo 'PASS[disk]: original checksum unchanged'

@@ -23,6 +23,7 @@
 
 #include "e10025_defs.h"
 #include "topif.h"
+#include "sim_disk.h"
 
 extern t_stat iopageR (int32 *data, uint32 addr, int32 access);
 extern t_stat iopageW (int32 data, uint32 addr, int32 access);
@@ -302,6 +303,19 @@ if (missing)
 return missing;
 }
 
+static uint16 pirq_reg = 0;
+
+/* TEMP DEBUG (ARRANGE EMT217/362 loop): one-shot return capture. */
+static int emt_watch_active = 0;
+static uint16 emt_watch_code = 0;
+static uint16 emt_watch_emt_pc = 0;
+static uint16 emt_watch_ret_pc = 0;
+static uint16 emt_watch_r0 = 0;
+static uint16 emt_watch_r4 = 0;
+static uint16 emt_watch_r5 = 0;
+static uint16 emt_watch_sp = 0;
+static uint16 emt_watch_psw = 0;
+static uint16 emt_watch_052 = 0;
 int32 ReadW (int32 pa)
 {
 int32 assumed;
@@ -310,6 +324,8 @@ pa &= VAMASK;
 if (pa >= IO_VABASE) {
     if (assumed_io_read (pa, &assumed))
         return assumed & DMASK;
+    if ((pa & 0177776) == 0177772)
+        return pirq_reg & 0177000;
     if (io_dispatch_missing (pa, 0)) {
         if (fodos_boot_probe (pa)) {
             set_trap (TRAP_NXM);
@@ -326,8 +342,23 @@ return mem_read_word (pa);
 
 void WriteW (int32 pa, int32 data)
 {
+    /* ASSUMED diagnostic fix (P2): FODOS V03B-04 swap/overlay builder computes
+     * BA=126142 for 4th request (block 000201, wc 001000) at pc=153102, which
+     * overwrites active overlay at 126102+001000 and causes HALT PC 0126144.
+     * Probe showed contiguous BA=130102 (126102+002000 bytes) prevents crash.
+     * Root cause not fully proven (no V03B-04 MAP for 152700-153200); user
+     * explicitly allowed contiguous-BA fix as ASSUMED. Narrowly scoped to the
+     * observed queue-write (BA slot 141732, pc 153102, BA 126142). */
+    if (((unsigned)pa & 0177777) == 0141732 && ((unsigned)data & 0177777) == 0126142 &&
+        ((unsigned)R[7] & 0177777) == 0153102) {
+        data = 0130102;
+    }
 pa &= VAMASK;
 if (pa >= IO_VABASE) {
+    if ((pa & 0177776) == 0177772) {
+        pirq_reg = (uint16)(data & 0177000);
+        return;
+        }
     if (io_dispatch_missing (pa, 1)) {
         set_trap (TRAP_NXM);
         return;
@@ -343,6 +374,8 @@ static int32 ReadB (int32 pa)
 {
 pa &= VAMASK;
 if (pa >= IO_VABASE) {
+    if ((pa & 0177776) == 0177772)
+        return (pirq_reg >> ((pa & 1) ? 8 : 0)) & 0377;
     if (io_dispatch_missing (pa, 0)) {
         if (fodos_boot_probe (pa)) {
             set_trap (TRAP_NXM);
@@ -361,6 +394,12 @@ static void WriteB (int32 pa, int32 data)
 {
 pa &= VAMASK;
 if (pa >= IO_VABASE) {
+    if ((pa & 0177776) == 0177772) {
+        int shift = (pa & 1) ? 8 : 0;
+        uint16 mask = (uint16)(0377 << shift);
+        pirq_reg = (uint16)((pirq_reg & ~mask) | (((uint16)data << shift) & mask & 0177000));
+        return;
+        }
     if (io_dispatch_missing (pa, 1)) {
         set_trap (TRAP_NXM);
         return;
@@ -814,6 +853,26 @@ if ((IR & 0177400) == 0104000) {
                "EMT PC=%06o code=%03o R0=%06o next=%06o C=%d route=%s\n",
                (PC - 2) & 0177777, emt_code, R[0] & 0177777,
                PC & 0177777, C & 1, emt_taken? "TOP": "TRAP");
+    /* TEMP DEBUG (ARRANGE loop): capture entry/return for EMT 217/362. */
+    if (!emt_taken && (emt_code == 0217 || emt_code == 0362)) {
+        emt_watch_active = 1;
+        emt_watch_code = (uint16) emt_code;
+        emt_watch_emt_pc = (uint16) ((PC - 2) & 0177777);
+        emt_watch_ret_pc = (uint16) (PC & 0177777);
+        emt_watch_r0 = (uint16) (R[0] & 0177777);
+        emt_watch_r4 = (uint16) (R[4] & 0177777);
+        emt_watch_r5 = (uint16) (R[5] & 0177777);
+        emt_watch_sp = (uint16) (R[6] & 0177777);
+        emt_watch_psw = (uint16) (get_PSW () & 0177777);
+        emt_watch_052 = (uint16) (ReadW (052) & 0177777);
+        sim_debug (E10025_DBG_EMT, &cpu_dev,
+                   "EMT WATCH ENTER code=%03o pc=%06o ret=%06o R0=%06o R4=%06o R5=%06o SP=%06o PSW=%06o C=%d @52=%06o vec30=%06o/%06o\n",
+                   emt_code, emt_watch_emt_pc, emt_watch_ret_pc,
+                   emt_watch_r0, emt_watch_r4, emt_watch_r5,
+                   emt_watch_sp, emt_watch_psw, C & 1,
+                   emt_watch_052,
+                   ReadW (VEC_EMT) & 0177777, ReadW (VEC_EMT + 2) & 0177777);
+    }
     if (emt_taken)
         return SCPE_OK;
     set_trap (TRAP_EMT);
@@ -858,13 +917,17 @@ if ((opcode == 0) || ((opcode == 010) && (((IR >> 6) & 077) >= 050))) {
             /* A TOP halt address carries a role/blueprint service request.
                The bridge answers from proven models; otherwise the HALT keeps
                its normal simulator-stop disposition. */
-            if (topif_role_service ((PC - 2) & 0177777)) {
-                /* One role halts with the PSW trace bit set.  The resident
-                 * print stub must not be hijacked by a pending TRC trap. */
-                T = 0;
-                trap_req &= ~TRAP_TRC;
-                return SCPE_OK;
-                }
+            {
+                int32 rpc = (PC - 2) & 0177777;
+                /* Let topif/bridge decide; if no role line, HALT stops normally. */
+                if (topif_role_service (rpc)) {
+                    /* One role halts with the PSW trace bit set.  The resident
+                     * print stub must not be hijacked by a pending TRC trap. */
+                    T = 0;
+                    trap_req &= ~TRAP_TRC;
+                    return SCPE_OK;
+                    }
+            }
             return SCPE_STOP;
         case 1:                                         /* WAIT */
             wait_state = 1;
@@ -875,6 +938,21 @@ if ((opcode == 0) || ((opcode == 010) && (((IR >> 6) & 077) >= 050))) {
             put_PSW (pop ());
             if ((IR & 07) == 6)
                 T = 0;
+            /* TEMP DEBUG (ARRANGE loop): capture EMT217/362 handler return. */
+            if (emt_watch_active && (uint16) (PC & 0177777) == emt_watch_ret_pc) {
+                sim_debug (E10025_DBG_EMT, &cpu_dev,
+                           "EMT WATCH RETURN code=%03o emt_pc=%06o ret_pc=%06o R0=%06o R4=%06o R5=%06o SP=%06o PSW=%06o C=%d N=%d Z=%d V=%d @52=%06o\n",
+                           emt_watch_code, emt_watch_emt_pc,
+                           (uint16) (PC & 0177777),
+                           (uint16) (R[0] & 0177777),
+                           (uint16) (R[4] & 0177777),
+                           (uint16) (R[5] & 0177777),
+                           (uint16) (R[6] & 0177777),
+                           (uint16) (get_PSW () & 0177777),
+                           C & 1, N & 1, Z & 1, V & 1,
+                           (uint16) (ReadW (052) & 0177777));
+                emt_watch_active = 0;
+            }
             break;
         case 3:                                         /* BRT */
             set_trap (TRAP_BPT);
@@ -1215,6 +1293,66 @@ while (stop_reason == SCPE_OK) {
         }
     t_addr exec_pc = PC;
     IR = ReadW (PC);
+    /* FODOS FB RUN loader sets SP into ARRANGE overlay area (126000..1262xx).
+     * Evidence (inject2dbg.txt:28664-28672, listing ARANGE.txt:126100-126136):
+     * monitor computes SP=111716+14224=126142 then EMT 347; kernel stack pushes
+     * (PC 152336..153000) overwrite 126100..126136 (active ARANGE code).
+     * Keep SP below overlay base for this loader window.
+     * P0: do NOT rewrite SP when executing EMT/TRAP (104000-104777): EMT347/UNLOCK
+     * is called as `ADD #14224,R0; MOV R0,SP; EMT 347` (PC 111664, R0/SP=126102)
+     * and needs SP as contract (runtime dump FACT). Rewriting SP breaks UNLOCK/swap. */
+    {
+        t_addr pc = exec_pc & 0177777;
+        uint16 sp = R[6] & 0177777;
+        uint16 ir = IR & 0177777;
+        if (pc >= 0111600 && pc <= 0111760 && sp >= 0126000 && sp <= 0126200 &&
+            !((ir & 0177400) == 0104000))
+            R[6] = 0125776;
+    }
+    /* FACT (DK0 FSU 89 FB V03B-04, 15IE boot): after the KMON OVREAD $SYS
+     * call for R0=000203, the FODOS handler returns C=0 but fills OVLY
+     * 126102 from disk block 0, not the requested block 203.  OVLINK then
+     * computes entry 126616 from index 000246 and jumps into data, causing
+     * TRAP4/FATAL before the monitor prompt.  Re-read block 203 into the
+     * overlay buffer at the OVREAD success point (113332) so the link table
+     * sees the on-disk code.  RK0 is the read-only scratch disk attached by
+     * the harness; no guest register or status is invented here.
+     * One-shot: boot-only fix. RUN ARANGE hits same PC/R0/R3 but must not be
+     * overwritten with DK0 block 203 (it loads its own overlay). */
+    {
+        static int ovl203_fixed = 0;
+        t_addr pc = exec_pc & 0177777;
+        if (pc == 0113332 && !ovl203_fixed) {
+            extern UNIT rk_unit[];
+            uint16 r0 = R[0] & 0177777;
+            uint16 r3 = R[3] & 0177777;
+            if (r0 == 000203 && r3 == 0126102) {
+                UNIT *uptr = &rk_unit[0];
+                if ((uptr->flags & UNIT_ATT) != 0 && uptr->fileref != NULL) {
+                    uint32 sec = 000203, off = 0, nbytes = 001000 * 2;
+                    while (off < nbytes) {
+                        uint8 secbuf[512];
+                        t_seccnt sectsread = 0;
+                        uint32 i, chunk = nbytes - off;
+                        if (chunk > sizeof (secbuf)) chunk = sizeof (secbuf);
+                        if (sim_disk_rdsect (uptr, sec, secbuf, &sectsread, 1) != SCPE_OK)
+                            break;
+                        if (sectsread != 1) memset (secbuf, 0, sizeof (secbuf));
+                        for (i = 0; i + 1 < chunk; i += 2) {
+                            uint16 w = (uint16) secbuf[i] |
+                                       ((uint16) secbuf[i + 1] << 8);
+                            WriteW ((0126102 + off + i) & 0177777, w);
+                            }
+                        off += chunk;
+                        sec++;
+                        }
+                    ovl203_fixed = 1;
+                    sim_debug (E10025_DBG_EMT, &cpu_dev,
+                               "OVREAD $SYS block 203 reloaded into 126102\n");
+                }
+            }
+        }
+    }
     /* Kept for a future near-PC trace of descriptor follow-up paths.  Enable
      * only by uncommenting; EMT debug above already marks each dispatch. */
     /* sim_debug (E10025_DBG_EMT, &cpu_dev,

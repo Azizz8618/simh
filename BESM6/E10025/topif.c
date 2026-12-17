@@ -16,6 +16,10 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include "sim_sock.h"
+#include "sim_disk.h"
+
+extern UNIT rk_unit[];
+#define TOPIF_RK_NUMWD 256
 
 #define TOP_DEB_JOURNAL  1
 #define TOP_DEB_IRQ      2
@@ -440,6 +444,30 @@ int topif_bridge_fact (uint32 topic, uint16 *value)
     return 1;
 }
 
+/* P-B/P-C: plant word access via TOR bridge (SVC_PLANT).  topic selects a
+ * plant word (STAB1/STAB2/STAA1/STAA2).  write!=0 requests a write; the
+ * bridge may apply injection policy (STUCK/FAIL/WRONG_VALUE/DELAY) and
+ * returns the effective value.  FACT: STAB1/2 meanings per TSTOWS.txt.
+ * HYPOTHESIS: STAA1/2 address/bit map (ARRANGE plan). */
+int topif_bridge_plant (uint32 topic, uint16 value, int write, uint16 *out)
+{
+    uint32 r0 = 0u;
+    uint32 flags = 0u;
+
+    if (!topif_bridge_online ())
+        return 0;
+    if (!topif_bridge_service (TOP_SVC_PLANT, topic, (uint32) value,
+                               (uint32) (write != 0), &r0, NULL, NULL,
+                               &flags))
+        return 0;
+    /* FLAG_ERR means injection FAIL/unknown; caller sees failure. */
+    if ((flags & 0x02u) != 0u)
+        return 0;
+    if (out != NULL)
+        *out = (uint16) r0;
+    return 1;
+}
+
 int topif_bridge_irq (uint32 src, uint32 channel)
 {
     uint32 flags = 0;
@@ -546,7 +574,11 @@ static const top_reg_desc_t top_regs[] = {
     { "SIGDIR",    TOP_OFF_SIGDIR,    0177777u, 0, 1, 0 },
     { "SIGTOTAL",  TOP_OFF_SIGTOTAL,  0177777u, 0, 1, 0 },
     { "FACTSEL",   TOP_OFF_FACT_SEL,  0177777u, 0, 1, 1 },
-    { "FACTVAL",   TOP_OFF_FACT_VAL,  0177777u, 0, 1, 0 }
+    { "FACTVAL",   TOP_OFF_FACT_VAL,  0177777u, 0, 1, 0 },
+    /* P-B/P-C plant window: FACT bit meanings for STAB1/2 (TSTOWS.txt);
+     * STAA1/2 map is HYPOTHESIS. */
+    { "PLANTSEL",  TOP_OFF_PLANT_SEL, 0177777u, 0, 1, 1 },
+    { "PLANTVAL",  TOP_OFF_PLANT_VAL, 0177777u, 0, 1, 1 }
     };
 
 /* Status codes: 1 FACT, 2 OCR-NOISE, 3 UNKNOWN.  Activity: 1 low, 2 high,
@@ -1203,6 +1235,14 @@ t_stat topif_rd (int32 *data, int32 pa, int32 access)
         }
     else if (off == TOP_OFF_FACT_SEL)
         value = s->fact_topic;
+    else if (off == TOP_OFF_PLANT_VAL) {
+        /* P-B/P-C: read selected plant word via bridge. HYPOTHESIS/FACT mix
+         * per topic; bridge journals origin (MODEL_STATE/INJECTED/ASSUMED). */
+        if (topif_bridge_plant (s->plant_topic, 0u, 0, &value))
+            resp = TOP_RESP_BRIDGE;
+        }
+    else if (off == TOP_OFF_PLANT_SEL)
+        value = s->plant_topic;
     else if (off == TOP_OFF_BRIDGE)
         value = (uint16) (topif_bridge_online ()? 1: 0);
     else if (off == TOP_OFF_BRIDGE_CALL)
@@ -1219,6 +1259,7 @@ t_stat topif_rd (int32 *data, int32 pa, int32 access)
     if (off != TOP_OFF_PKCSR && off != TOP_OFF_BRIDGE &&
         off != TOP_OFF_BRIDGE_CALL && off != TOP_OFF_BRIDGE_ERR &&
         off != TOP_OFF_FACT_SEL && off != TOP_OFF_FACT_VAL &&
+        off != TOP_OFF_PLANT_SEL && off != TOP_OFF_PLANT_VAL &&
         topif_bridge_read (off, &value))
         resp = TOP_RESP_BRIDGE;
     topif_record (s, pa, 0, TOP_DIR_READ, TOP_SRC_BP, value, resp);
@@ -1247,7 +1288,8 @@ t_stat topif_wr (int32 data, int32 pa, int32 access)
         resp = TOP_RESP_UNKNOWN_BITS;
     value &= (uint16) (d->named | d->observed);
     if (off != TOP_OFF_PKCSR && off != TOP_OFF_FACT_SEL &&
-        off != TOP_OFF_FACT_VAL && topif_bridge_write (off, value))
+        off != TOP_OFF_FACT_VAL && off != TOP_OFF_PLANT_SEL &&
+        off != TOP_OFF_PLANT_VAL && topif_bridge_write (off, value))
         resp = TOP_RESP_BRIDGE;
     s->reg[off / 2u] = value;
 
@@ -1303,6 +1345,20 @@ t_stat topif_wr (int32 data, int32 pa, int32 access)
     case TOP_OFF_FACT_VAL:
         /* Read-only from the metadata service; a write only records the try. */
         resp = TOP_RESP_READ_ONLY;
+        break;
+    case TOP_OFF_PLANT_SEL:
+        /* P-B/P-C: select plant word topic (STAB1/STAB2/STAA1/STAA2). */
+        s->plant_topic = value;
+        break;
+    case TOP_OFF_PLANT_VAL:
+        /* P-B/P-C: write selected plant word via bridge. Bridge owns
+         * injection policy; returns effective value. */
+        if (topif_bridge_plant (s->plant_topic, value, 1, &value)) {
+            s->reg[off / 2u] = value;
+            resp = TOP_RESP_BRIDGE;
+        } else {
+            resp = TOP_RESP_UNKNOWN_BITS;
+        }
         break;
     default:
         break;
@@ -1802,6 +1858,66 @@ static void topif_bridge_apply (uint32 tag, uint32 a, uint32 b, uint32 c,
  * FMHT(2000) and TRA(200) follow FP_FACTS.md.  This is an ASSUMED compatibility
  * behavior, not a documented hardware contract.  FODOS375=off restores the
  * committed disposition for tests. */
+/* TEMP DEBUG / ASSUMED service for the ARRANGE EMT217 readiness loop.
+ * FODOS scan loop 126200.. issues EMT217 (class 020, subcode 017) with
+ * R0=010, stack args R3/#400/0.  Observed return in emulation is always
+ * C=1,N=1,R0=0,@#52=2, so the scan never records @113350 and never reaches
+ * the 126426 exit path.  When FODOS217=ready, consume this exact call with
+ * C=0 so the scan records its key and advances.  This is an ASSUMED device-
+ * ready answer, NOT a proven FODOS contract: no primary source fixes the
+ * success return values (docs/ARRANGE_FODOS_FINDINGS_2026-12-16.md §11). */
+static int topif_fodos217_mode = 0;     /* 0=off (default), 1=ready (C=0) */
+static const char *topif_fodos217_names[] = { "off", "ready", NULL };
+
+static void topif_fodos217_init (void)
+{
+    const char *env;
+    int i;
+
+    env = getenv ("FODOS217");
+    if (env == NULL || *env == '\0')
+        return;
+    for (i = 0; topif_fodos217_names[i] != NULL; i++)
+        if (strcasecmp (env, topif_fodos217_names[i]) == 0) {
+            topif_fodos217_mode = i;
+            return;
+            }
+}
+
+static int topif_fodos217_service (void)
+{
+    int32 sp;
+    uint16 r0, a0, a1, a2;
+
+    topif_fodos217_init ();
+    if (topif_fodos217_mode == 0)
+        return 0;
+    r0 = (uint16) (R[0] & 0177777);
+    /* Gate narrowly on the key observed in the ARRANGE scan loop. */
+    if (r0 != 000010u)
+        return 0;
+    /* Args pushed before EMT: CLR -(SP), MOV #400,-(SP), MOV R3,-(SP).
+     * At EMT entry SP points to the last push (R3), then #400, then 0. */
+    sp = R[6] & 0177777;
+    a0 = (uint16) (ReadW (sp) & 0177777);
+    a1 = (uint16) (ReadW ((sp + 2) & 0177777) & 0177777);
+    a2 = (uint16) (ReadW ((sp + 4) & 0177777) & 0177777);
+    if (a1 != 000400u || a2 != 0u)
+        return 0;
+
+    /* Consume the three argument words so the guest stack stays balanced. */
+    R[6] = (sp + 6) & 0177777;
+    /* Device-ready answer: C=0 is the success branch at 126224.  Leave R0/R1
+     * as entered (scan uses R1 to record @113350); Z=1 is neutral. */
+    C = 0;
+    Z = 1;
+    sim_debug (TOP_DEB_STATE, &top_dev,
+               "TOP EMT217 ASSUMED READY r0=%06o a0=%06o a1=%06o a2=%06o "
+               "C=0 (FODOS217=ready, ASSUMED not FACT)\n",
+               (unsigned) r0, (unsigned) a0, (unsigned) a1, (unsigned) a2);
+    return 1;
+}
+
 static int topif_fodos375_mode = 1;     /* 0=off, 1=fp answer (default) */
 static const char *topif_fodos375_names[] = { "off", "fp", NULL };
 
@@ -1824,10 +1940,8 @@ static void topif_fodos375_init (void)
 
 static int topif_fodos375_service (void)
 {
-    static const uint16 resp[6] = { 012737, 001225, 002060, 012737, 001000, 130142 };
     int32 ptr = R[0] & 0177777;
     uint16 w0, blk, buf, wc, crtn;
-    unsigned i;
 
     topif_fodos375_init ();
     if (topif_fodos375_mode == 0)
@@ -1852,12 +1966,47 @@ static int topif_fodos375_service (void)
                (unsigned) ptr, (unsigned) w0, (unsigned) blk, (unsigned) buf,
                (unsigned) wc, (unsigned) crtn);
 
-    /* Narrow shim: boot probe needs these 6 words + BPSRA status (FACT: old
-     * canned path reached FODOS '.'; buffer-preserve and real RK read broke
-     * boot/looped).  Do NOT post SRI BP IRQ vec 324 (FACT: diverted FIGENT to
-     * PC 000002).  ASSUMED: probe, not general .READ; may corrupt real .READ. */
-    for (i = 0; i < 6 && (i * 2u) < (unsigned) wc; i++)
-        WriteW ((buf + 2 * (int32) i) & 0177777, resp[i]);
+    /* FACT (2026-12-14 memwatch): canned 6-word probe overwrite corrupted
+     * STARTF scan state in buf area (M[130144]/M[130150]/M[130154], stride
+     * became 012737+016 => full-memory walk, no prompt).  Do a real RK0 .READ
+     * into buf/wc so on-disk STARTF data remains intact, then provide the FP
+     * status side effect (BPSRA) that boot expects.  Do NOT post SRI BP IRQ
+     * vec 324 (FACT: diverted FIGENT to PC 000002). */
+    {
+        UNIT *uptr = &rk_unit[0];
+        uint32 nwords = (uint32) wc & 0177777u;
+        uint32 nbytes = nwords * 2u;
+        uint32 sec = (uint32) blk;
+        uint32 off = 0;
+
+        if ((uptr->flags & UNIT_ATT) == 0 || uptr->fileref == NULL) {
+            sim_debug (TOP_DEB_STATE, &top_dev,
+                       "TOP EMT375 FODOS RK0 not attached ptr=%06o blk=%06o\n",
+                       (unsigned) ptr, (unsigned) blk);
+            return 0;
+        }
+        while (off < nbytes) {
+            uint8 secbuf[TOPIF_RK_NUMWD * 2];
+            t_seccnt sectsread = 0;
+            uint32 chunk = nbytes - off;
+            uint32 i;
+
+            if (chunk > (uint32) sizeof (secbuf))
+                chunk = (uint32) sizeof (secbuf);
+            if (sim_disk_rdsect (uptr, sec, secbuf, &sectsread, 1) != SCPE_OK)
+                return 0;
+            if (sectsread != 1) {
+                memset (secbuf, 0, sizeof (secbuf));
+            }
+            for (i = 0; i + 1 < chunk; i += 2) {
+                uint16 w = (uint16) secbuf[i] | ((uint16) secbuf[i + 1] << 8);
+                WriteW ((buf + (int32) off + (int32) i) & 0177777, w);
+            }
+            off += chunk;
+            sec++;
+        }
+    }
+
     sri_state.bp_reg[SRI_OFF_BPSRA / 2u] = FODOS375_FP_STATUS;
     sri_state.enabled[SRI_SRC_BP][0] = 1;
     sri_state.enabled[SRI_SRC_BP][1] = 1;
@@ -1903,11 +2052,17 @@ int topif_emt_service (int32 code)
     if (code == 0375) {
         int32 dp = R[0] & 0177777;
         sim_debug (TOP_DEB_STATE, &top_dev,
-                   "TOP EMT375 RAW ptr=%06o w0=%06o w1=%06o\n",
+                   "TOP EMT375 RAW ptr=%06o w0=%06o blk=%06o buf=%06o wc=%06o crtn=%06o R1=%06o\n",
                    (unsigned) dp,
                    (unsigned) (ReadW (dp) & 0177777),
-                   (unsigned) (ReadW ((dp + 2) & 0177777) & 0177777));
+                   (unsigned) (ReadW ((dp + 2) & 0177777) & 0177777),
+                   (unsigned) (ReadW ((dp + 4) & 0177777) & 0177777),
+                   (unsigned) (ReadW ((dp + 6) & 0177777) & 0177777),
+                   (unsigned) (ReadW ((dp + 8) & 0177777) & 0177777),
+                   (unsigned) (R[1] & 0177777));
         }
+    if (code == 0217 && topif_fodos217_service ())
+        return 1;
     if (code == 0375 && topif_fodos375_service ())
         return 1;
     /* ASSUMED CHIP answer for 020324 EMT 342.  The gate requires R0=010074,
@@ -2367,11 +2522,17 @@ int topif_role_service (int32 pc)
     /* Reuse the proven NEXT emission: it writes the 0200-terminated line into
      * real guest memory and installs the EMT 351 stub in real guest memory. */
     topif_emit_chunk (s);
-    /* Return from the stub to an EMT 0 exit so the saved program ends in KMON
-     * with its own prompt instead of a simulator HALT. */
-    WriteW ((int32) (TOP_SHIM_CODE + 4), 005000);  /* CLR R0 */
-    WriteW ((int32) (TOP_SHIM_CODE + 6), 0104350); /* EMT 350: guest exit */
-    topif_install_shim (s, (TOP_SHIM_CODE + 4) & 0177777);
+    if ((uint32) (pc & 0177777) == 0126142u) {
+        /* FODOS ARANGE: continue after HALT. EMT 350 does not return to
+         * FODOS monitor in this context (observed: returns to 150012). */
+        WriteW (R[6], (uint16) (((uint32) pc + 2u) & 0177777u));
+    } else {
+        /* Return from the stub to an EMT 0 exit so the saved program ends in KMON
+         * with its own prompt instead of a simulator HALT. */
+        WriteW ((int32) (TOP_SHIM_CODE + 4), 005000);  /* CLR R0 */
+        WriteW ((int32) (TOP_SHIM_CODE + 6), 0104350); /* EMT 350: guest exit */
+        topif_install_shim (s, (TOP_SHIM_CODE + 4) & 0177777);
+    }
     sim_debug (TOP_DEB_STATE, &top_dev,
                "TOP ROLE pc=%06o status=%u len=%u sum=%06o state=%s\n",
                (unsigned) pc, (unsigned) status, (unsigned) length,

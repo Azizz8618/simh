@@ -69,7 +69,12 @@ enum top_off {
     TOP_OFF_BRIDGE_ERR = 0132,
     /* Add-only metadata window: select a PRIMARY fact topic, read its value. */
     TOP_OFF_FACT_SEL   = 0134,
-    TOP_OFF_FACT_VAL   = 0136
+    TOP_OFF_FACT_VAL   = 0136,
+    /* Add-only plant window (P-B/P-C): select plant word, read/write value.
+     * FACT: STAB1/STAB2 bit meanings per docs/text/TSTOWS.txt §4.1/4.2.
+     * HYPOTHESIS: STAA1/STAA2 address/bit map (see plan). */
+    TOP_OFF_PLANT_SEL  = 0140,
+    TOP_OFF_PLANT_VAL  = 0142
     };
 
 /* Documented status bits.  Bits not listed here are UNKNOWN and stay zero. */
@@ -132,6 +137,8 @@ enum top_off {
 #define TOP_SVC_FAULT   0x4641554Cu /* "FAULT": documented fatal TRAP PC */
 #define TOP_SVC_CSR     0x43535220u /* "CSR ": one authoritative PKCSR owner */
 #define TOP_SVC_FACT    0x46414354u /* "FACT": PRIMARY-confirmed metadata */
+#define TOP_SVC_PLANT   0x504C4E54u /* "PLNT": plant STAB/STAA read/write (add-only) */
+#define TOP_SVC_INJECT  0x494E4A54u /* "INJT": injection control (add-only, advisory) */
 #define TOP_ROLE_FLAG_ERR   0x02u
 #define TOP_ROLE_FLAG_LINE  0x10u
 
@@ -333,6 +340,7 @@ typedef struct {
     uint16 parity_error;
     uint16 irq_level;
     uint16 fact_topic;                          /* selected metadata topic */
+    uint16 plant_topic;                         /* P-B: selected plant word (STAB/STAA) */
     uint32 descriptor_ptr;
     uint16 descriptor_active;
     uint16 descriptor_status;
@@ -407,6 +415,10 @@ int topif_bridge_service (uint32 kind, uint32 a, uint32 b, uint32 c,
 int topif_csr_access (uint32 form, uint16 value, int write,
                       uint16 *readback, uint32 *seq);
 int topif_bridge_fact (uint32 topic, uint16 *value);
+/* P-B/P-C: plant word access. topic selects STAB1/STAB2/STAA1/STAA2.
+ * write!=0 writes value (subject to bridge injection policy). FACT bits
+ * per TSTOWS.txt; STAA mapping is HYPOTHESIS (see plan). */
+int topif_bridge_plant (uint32 topic, uint16 value, int write, uint16 *out);
 int topif_bridge_irq (uint32 src, uint32 channel);
 int topif_bridge_signal (uint32 id, uint16 value);
 int topif_bridge_data (uint32 offset, unsigned char *dst, uint32 length);

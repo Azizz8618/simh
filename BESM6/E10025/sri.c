@@ -301,6 +301,17 @@ t_stat sri_rd (int32 *data, int32 pa, int32 access)
         value = s->bp_reg[off / 2u];
         }
     else {
+        /* P-B/P-C: plant words (STAB1/STAB2 FACT, STAA1/STAA2 HYPOTHESIS)
+         * in IB window aliases 164050/164052/164066/164070 (HYPOTHESIS map
+         * from 7640xx - 0600000 rule). Route via bridge when online; else
+         * keep existing DIAG_ONLY/0 behavior. */
+        uint16 plant_io = (uint16) (SRI_IB_IO_LO + off);
+
+        if (src == SRI_SRC_IB &&
+            (off == 00050u || off == 00052u || off == 00066u || off == 00070u) &&
+            topif_bridge_read ((uint32) plant_io, &value)) {
+            resp = SRI_RESP_OK;
+        } else {
         d = sri_find_reg (src, off, SRI_DIR_READ);
         if (d != NULL) {
             uint16 slot = (uint16) (off / 2u);
@@ -311,6 +322,7 @@ t_stat sri_rd (int32 *data, int32 pa, int32 access)
             }
         else
             resp = SRI_RESP_DIAG_ONLY;
+        }
         }
     sri_record (s, pa, SRI_DIR_READ, src, value, resp);
     *data = (int32) value;
@@ -353,6 +365,17 @@ t_stat sri_wr (int32 data, int32 pa, int32 access)
         s->bp_reg[off / 2u] = value;
         }
     else {
+        /* P-B/P-C: plant words (STAB1/STAB2 FACT, STAA1/STAA2 HYPOTHESIS)
+         * in IB window aliases 164050/164052/164066/164070 (HYPOTHESIS map
+         * from 7640xx - 0600000 rule). Route via bridge when online; else
+         * keep existing DIAG_ONLY/0 behavior. */
+        uint16 plant_io = (uint16) (SRI_IB_IO_LO + off);
+
+        if (src == SRI_SRC_IB &&
+            (off == 00050u || off == 00052u || off == 00066u || off == 00070u) &&
+            topif_bridge_write ((uint32) plant_io, value)) {
+            resp = SRI_RESP_OK;
+        } else {
         d = sri_find_reg (src, off, SRI_DIR_WRITE);
         if (d != NULL) {
             if (src == SRI_SRC_BP)
@@ -392,6 +415,7 @@ t_stat sri_wr (int32 data, int32 pa, int32 access)
             }
         else
             resp = SRI_RESP_DIAG_ONLY;
+        }
         }
     sri_record (s, pa, SRI_DIR_WRITE, src, value, resp);
     sri_update_int (s);
