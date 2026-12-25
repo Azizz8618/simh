@@ -180,9 +180,9 @@ fprintf (st, "%s", e10025_cal_get_memdisp ());
 return SCPE_OK;
 }
 
-/* The machine starts with 124K words (248 KB), the documented maximum.
-   64K and 125K remain explicit compatibility options. The backing array is
-   always 128K words so that
+/* The machine starts with 128K words (128000 words, 256 KB), matching ZBA 21
+   technical documentation (128K words OZU). 64K and 124K remain explicit
+   compatibility options. The backing array is always 128K words so that
    АДР17..АДР16 can select any bank without out-of-range indexing. */
 static t_stat cpu_set_memsize (UNIT *uptr, int32 val, CONST char *cptr, void *desc)
 {
@@ -195,10 +195,10 @@ if (strcasecmp (cptr, "64K") == 0)
     newcap = MEMSIZE64K;
 else if (strcasecmp (cptr, "124K") == 0)
     newcap = MEMSIZE124K;
-else if (strcasecmp (cptr, "125K") == 0)
+else if (strcasecmp (cptr, "128K") == 0)
     newcap = MEMSIZE125K;
 else
-    return sim_messagef (SCPE_ARG, "CPU MEMSIZE expects 64K, 124K or 125K\n");
+    return sim_messagef (SCPE_ARG, "CPU MEMSIZE expects 64K, 124K or 128K\n");
 nM = (uint16 *) calloc (MEMALLOC_WORDS, sizeof (uint16));
 if (nM == NULL)
     return SCPE_MEM;
@@ -216,14 +216,14 @@ return SCPE_OK;
 static t_stat cpu_show_memsize (FILE *st, UNIT *uptr, int32 val, CONST void *desc)
 {
 uint32 cap = (uint32) uptr->capac;
-CONST char *name = (cap == MEMSIZE125K)? "125K words":
+CONST char *name = (cap == MEMSIZE125K)? "128K words":
                    ((cap == MEMSIZE124K)? "124K words": "64K words");
 fprintf (st, "MEMSIZE=%s", name);
 return SCPE_OK;
 }
 
 MTAB cpu_mod[] = {
-    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "MEMSIZE", "MEMSIZE={64K|124K|125K}",
+    { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "MEMSIZE", "MEMSIZE={64K|124K|128K}",
       &cpu_set_memsize, &cpu_show_memsize, NULL, "Set RAM size (book 4, p.38)" },
     { MTAB_XTD|MTAB_VDV|MTAB_VALR, 0, "MODE", "MODE={historical|ticks|fast}",
       &cpu_set_mode, &cpu_show_mode, NULL, "Set CPU speed mode" },

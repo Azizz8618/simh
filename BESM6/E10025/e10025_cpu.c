@@ -146,7 +146,7 @@ static DEBTAB cpu_debug[] = {
 
 /* Default 124K words (248 KB), the documented maximum from book 4 p.38 and
    the ОЗУ-248 passport. set CPU MEMSIZE=64K or 125K selects other configs. */
-UNIT cpu_unit = { UDATA (NULL, UNIT_FIX | UNIT_BINK, MEMSIZE124K) };
+UNIT cpu_unit = { UDATA (NULL, UNIT_FIX | UNIT_BINK, MEMSIZE125K) };
 
 static t_stat cpu_reset (DEVICE *dptr);
 static t_stat cpu_boot (int32 unitno, DEVICE *dptr);
@@ -305,54 +305,109 @@ return missing;
 
 
 /* ASSUMED VD.SYS emulation (no primary VD spec; derived from VD_SYS_DISASM.md).
- * Stateful registers + 0160000 window backing store.
- * 177656 base/window, 177640 APR/page (+0200 probe), 177572 MMR0-like (bit0 enable),
- * 177576 MMR2-like (fault PC), 177654/177614 context words. */
-static uint16 vd_stub_177656 = 0;
-static uint16 vd_stub_177614 = 0;
-static uint16 vd_stub_177572 = 0;
-static uint16 vd_stub_177654 = 0;
-static uint16 vd_stub_177640 = 0;
-static uint16 vd_stub_177576 = 0;
-static uint16 vd_window[020000]; /* 4K words: 0160000..0167777 */
+ * Minimal MMU/register state needed by VD.SYS probe/copy/abort.
+ * - 177572 MMR0 (bit0 enable), 177576 MMR2/fault PC.
+ * - APR blocks written by VD.SYS: 172300/172340/177600/177640 (8 words each).
+ * - 177656 used by VD.SYS as VD base (and also last word of 177640 block).
+ * - 0160000..0167777 window is VD backing store accessed via VA 160000 when MMU on.
+ * Probe (000514): VA 0 access with MMR0 on faults as bus error (vector 4/NXM)
+ *   when 177640 APR maps beyond MEMSIZE or wrapped.
+ * Copy (001016): VA 160000 access translated to VD backing store using 177656 base.
+ * Abort (001374): MMU fault on non-zero VA delivers TRAP_MME (vector 250) and sets MMR2.
+ */
+static uint16 vd_apr_172300[8];
+static uint16 vd_apr_172340[8];
+static uint16 vd_apr_177600[8];
+static uint16 vd_apr_177640[8]; /* includes 177656 as [7] */
+static uint16 vd_mmr0 = 0;  /* 177572 */
+static uint16 vd_mmr2 = 0;  /* 177576 */
+static int vd_177640_wrapped = 0; /* ASSUMED: probe fault after wrap */
+static uint16 vd_window[020000]; /* 4K words: 0160000..0167777 backing store */
 
-static int vd_window_active(void) { return (vd_stub_177572 & 1) != 0; }
-static int vd_window_pa(int32 pa, uint32 *off)
-{
-    uint32 a = (uint32)pa & 0177777;
-    if (a >= 0160000 && a <= 0167777 && vd_window_active()) { *off = (a - 0160000) >> 1; return 1; }
-    return 0;
-}
-static int vd_stub_write (int32 pa, int32 data)
+static int vd_mmu_active(void) { return (vd_mmr0 & 1) != 0; }
+
+static int vd_reg_write(int32 pa, int32 data)
 {
     uint16 v = (uint16)(data & 0177777);
     uint32 a = (uint32)pa & 0177777;
+    int i;
+    if (a >= 0172300 && a <= 0172316 && !((a - 0172300) & 1)) { vd_apr_172300[(a-0172300)>>1] = v; goto log; }
+    if (a >= 0172340 && a <= 0172356 && !((a - 0172340) & 1)) { vd_apr_172340[(a-0172340)>>1] = v; goto log; }
+    if (a >= 0177600 && a <= 0177616 && !((a - 0177600) & 1)) { vd_apr_177600[(a-0177600)>>1] = v; goto log; }
+    if (a >= 0177640 && a <= 0177656 && !((a - 0177640) & 1)) {
+        i = (a - 0177640) >> 1;
+        if (i == 0) { /* 177640: probe APR */
+            if (vd_mmu_active()) {
+                if (v < vd_apr_177640[0] && vd_apr_177640[0] >= 0177000)
+                    vd_177640_wrapped = 1;
+            } else {
+                vd_177640_wrapped = 0;
+            }
+        }
+        vd_apr_177640[i] = v;
+        goto log;
+    }
     switch (a) {
-    case 0177656: vd_stub_177656 = v; break;
-    case 0177614: vd_stub_177614 = v; break;
-    case 0177572: vd_stub_177572 = v; break;
-    case 0177654: vd_stub_177654 = v; break;
-    case 0177640: vd_stub_177640 = v; break;
-    case 0177576: vd_stub_177576 = v; break;
+    case 0177572: vd_mmr0 = v; if (!(v & 1)) vd_177640_wrapped = 0; break;
+    case 0177576: vd_mmr2 = v; break;
     default: return 0;
     }
-    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDSTUB(ASSUMED) W pa=%06o val=%06o\n", a, v);
+log:
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) W pa=%06o val=%06o pc=%06o\n", a, v, (unsigned)PC&0177777);
     return 1;
 }
-static int vd_stub_read (int32 pa, int32 *out)
+
+static int vd_reg_read(int32 pa, int32 *out)
 {
     uint32 a = (uint32)pa & 0177777;
+    if (a >= 0172300 && a <= 0172316 && !((a - 0172300) & 1)) { *out = vd_apr_172300[(a-0172300)>>1]; goto log; }
+    if (a >= 0172340 && a <= 0172356 && !((a - 0172340) & 1)) { *out = vd_apr_172340[(a-0172340)>>1]; goto log; }
+    if (a >= 0177600 && a <= 0177616 && !((a - 0177600) & 1)) { *out = vd_apr_177600[(a-0177600)>>1]; goto log; }
+    if (a >= 0177640 && a <= 0177656 && !((a - 0177640) & 1)) { *out = vd_apr_177640[(a-0177640)>>1]; goto log; }
     switch (a) {
-    case 0177656: *out = vd_stub_177656; break;
-    case 0177614: *out = vd_stub_177614; break;
-    case 0177572: *out = vd_stub_177572; break;
-    case 0177654: *out = vd_stub_177654; break;
-    case 0177640: *out = vd_stub_177640; break;
-    case 0177576: *out = vd_stub_177576; break;
+    case 0177572: *out = vd_mmr0; break;
+    case 0177576: *out = vd_mmr2; break;
     default: return 0;
     }
-    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDSTUB(ASSUMED) R pa=%06o val=%06o\n", a, (unsigned)(*out & 0177777));
+log:
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) R pa=%06o val=%06o pc=%06o\n", a, (unsigned)(*out & 0177777), (unsigned)PC&0177777);
     return 1;
+}
+
+/* Returns: 0 = no fault (identity/no special handling), 1 = fault.
+ * For VA 0 (probe): bus error / TRAP_NXM (vector 4).
+ * For VA 160000 window when MMU active: translate to VD backing store offset in pa_out.
+ * For other MMU-active VAs: no translation (identity) for now.
+ */
+static int vd_mmu_translate(int32 pa, uint32 *pa_out, int32 *is_window)
+{
+    uint32 va = (uint32)pa & 0177777;
+    uint32 mapped;
+    if (is_window) *is_window = 0;
+    if (!vd_mmu_active())
+        return 0;
+    /* Probe: VA word 0 faults by APR/size/wrap (vector 4). */
+    if ((va & ~1u) == 0) {
+        if (vd_177640_wrapped) { *pa_out = 0xFFFFFFFFu; return 1; }
+        mapped = (((uint32)vd_apr_177640[0]) << 6) | (va & 017777u);
+        if (mapped >= (uint32)MEMSIZE) { *pa_out = 0xFFFFFFFFu; return 1; }
+        return 0;
+    }
+    /* Main copy window: VA 0160000..0167777 translated to VD backing store.
+     * VD.SYS sets 177656 as base and uses VA 160000; we map VA page to window. */
+    if (va >= 0160000 && va <= 0167777) {
+        if (is_window) *is_window = 1;
+        *pa_out = (va - 0160000) >> 1;
+        return 0;
+    }
+    return 0;
+}
+
+static int vd_window_pa_compat(int32 pa, uint32 *off)
+{
+    uint32 a = (uint32)pa & 0177777;
+    if (a >= 0160000 && a <= 0167777 && vd_mmu_active()) { *off = (a - 0160000) >> 1; return 1; }
+    return 0;
 }
 static int fodos217_success_seen = 0;
 static uint16 pirq_reg = 0;
@@ -371,11 +426,25 @@ static uint16 emt_watch_052 = 0;
 int32 ReadW (int32 pa)
 {
 int32 assumed;
+uint32 mapped;
+int32 is_window = 0;
 
 pa &= VAMASK;
+if (vd_mmu_translate(pa, &mapped, &is_window)) {
+    vd_mmr2 = (uint16)(PC & 0177777);
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) FAULT R va=%06o apr=%06o pc=%06o\n",
+        (unsigned)pa&0177777, (unsigned)vd_apr_177640[0], (unsigned)PC&0177777);
+    /* Probe uses VA 0 and expects bus error (vector 4). Other MMU faults -> MME. */
+    set_trap(((pa & ~1u) == 0) ? TRAP_NXM : TRAP_MME);
+    return 0;
+}
+if (is_window) {
+    sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) R pa=%06o val=%06o\n",(unsigned)pa&0177777,vd_window[mapped & 017777]);
+    return vd_window[mapped & 017777];
+}
 if (pa >= IO_VABASE) {
-    { int32 vd; if (vd_stub_read (pa, &vd)) return vd & DMASK; }
-    { uint32 woff; if (vd_window_pa(pa,&woff)) { sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) R pa=%06o val=%06o\n",(unsigned)pa&0177777,vd_window[woff]); return vd_window[woff]; } }
+    { int32 vd; if (vd_reg_read (pa, &vd)) return vd & DMASK; }
+    { uint32 woff; if (vd_window_pa_compat(pa,&woff)) { sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) R pa=%06o val=%06o\n",(unsigned)pa&0177777,vd_window[woff]); return vd_window[woff]; } }
     if (assumed_io_read (pa, &assumed))
         return assumed & DMASK;
     if ((pa & 0177776) == 0177772)
@@ -396,27 +465,41 @@ return mem_read_word (pa);
 
 void WriteW (int32 pa, int32 data)
 {
-    /* ASSUMED diagnostic fix (P2): FODOS V03B-04 swap/overlay builder computes
-     * BA=126142 for 4th request (block 000201, wc 001000) at pc=153102, which
-     * overwrites active overlay at 126102+001000 and causes HALT PC 0126144.
-     * Probe showed contiguous BA=130102 (126102+002000 bytes) prevents crash.
-     * Root cause not fully proven (no V03B-04 MAP for 152700-153200); user
-     * explicitly allowed contiguous-BA fix as ASSUMED. Narrowly scoped to the
-     * observed queue-write (BA slot 141732, pc 153102, BA 126142). */
+uint32 mapped;
+int32 is_window = 0;
+#if 0
+    /* ASSUMED diagnostic fix (P2): disabled (kept for context). */
     if (((unsigned)pa & 0177777) == 0141732 && ((unsigned)data & 0177777) == 0126142 &&
         ((unsigned)R[7] & 0177777) == 0153102) {
         data = 0130102;
     }
+#endif
 pa &= VAMASK;
+if (vd_mmu_translate(pa, &mapped, &is_window)) {
+    vd_mmr2 = (uint16)(PC & 0177777);
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) FAULT W va=%06o apr=%06o pc=%06o\n",
+        (unsigned)pa&0177777, (unsigned)vd_apr_177640[0], (unsigned)PC&0177777);
+    set_trap(((pa & ~1u) == 0) ? TRAP_NXM : TRAP_MME);
+    return;
+}
+if (is_window) {
+    vd_window[mapped & 017777] = (uint16)(data & 0177777);
+    sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) W pa=%06o val=%06o\n",(unsigned)pa&0177777,(unsigned)data&0177777);
+    return;
+}
 if (pa >= IO_VABASE) {
-    { if (vd_stub_write(pa,data)) return; }
-    { uint32 woff; if (vd_window_pa(pa,&woff)) { vd_window[woff] = (uint16)(data & 0177777); sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) W pa=%06o val=%06o\n",(unsigned)pa&0177777,(unsigned)data&0177777); return; } }
+    { if (vd_reg_write(pa,data)) return; }
+    { uint32 woff; if (vd_window_pa_compat(pa,&woff)) { vd_window[woff] = (uint16)(data & 0177777); sim_debug(E10025_DBG_EMT,&cpu_dev,"VDWIN(ASSUMED) W pa=%06o val=%06o\n",(unsigned)pa&0177777,(unsigned)data&0177777); return; } }
     if ((pa & 0177776) == 0177772) {
         pirq_reg = (uint16)(data & 0177000);
         return;
         }
     if (io_dispatch_missing (pa, 1)) {
-        set_trap (TRAP_NXM);
+        if (fodos_boot_probe (pa)) {
+            set_trap (TRAP_NXM);
+            return;
+            }
+        mem_write_word (pa, data);
         return;
         }
     chan_write_io (guest_io_pa (pa), data, 0);
@@ -428,10 +511,23 @@ if ((uint32) pa < MEMSIZE)
 
 static int32 ReadB (int32 pa)
 {
+uint32 mapped;
+int32 is_window = 0;
 pa &= VAMASK;
+if (vd_mmu_translate(pa, &mapped, &is_window)) {
+    vd_mmr2 = (uint16)(PC & 0177777);
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) FAULT RB va=%06o apr=%06o pc=%06o\n",
+        (unsigned)pa&0177777, (unsigned)vd_apr_177640[0], (unsigned)PC&0177777);
+    set_trap(((pa & ~1u) == 0) ? TRAP_NXM : TRAP_MME);
+    return 0;
+}
+if (is_window) {
+    uint16 wv = vd_window[mapped & 017777];
+    return (wv >> ((pa & 1) ? 8 : 0)) & 0377;
+}
 if (pa >= IO_VABASE) {
-    { uint32 woff; if (vd_window_pa(pa,&woff)) { uint16 wv=vd_window[woff]; return (wv >> ((pa&1)?8:0)) & 0377; } }
-    { int32 vd; if (vd_stub_read (pa, &vd)) return (vd >> ((pa&1)?8:0)) & 0377; }
+    { uint32 woff; if (vd_window_pa_compat(pa,&woff)) { uint16 wv=vd_window[woff]; return (wv >> ((pa&1)?8:0)) & 0377; } }
+    { int32 vd; if (vd_reg_read (pa, &vd)) return (vd >> ((pa&1)?8:0)) & 0377; }
     if ((pa & 0177776) == 0177772)
         return (pirq_reg >> ((pa & 1) ? 8 : 0)) & 0377;
     if (io_dispatch_missing (pa, 0)) {
@@ -450,10 +546,26 @@ return mem_read_byte (pa);
 
 static void WriteB (int32 pa, int32 data)
 {
+uint32 mapped;
+int32 is_window = 0;
 pa &= VAMASK;
+if (vd_mmu_translate(pa, &mapped, &is_window)) {
+    vd_mmr2 = (uint16)(PC & 0177777);
+    sim_debug(E10025_DBG_EMT, &cpu_dev, "VDMMU(ASSUMED) FAULT WB va=%06o apr=%06o pc=%06o\n",
+        (unsigned)pa&0177777, (unsigned)vd_apr_177640[0], (unsigned)PC&0177777);
+    set_trap(((pa & ~1u) == 0) ? TRAP_NXM : TRAP_MME);
+    return;
+}
+if (is_window) {
+    int shift = (pa & 1) ? 8 : 0;
+    uint16 mask = (uint16)(0377 << shift);
+    uint16 nv = (uint16)((vd_window[mapped & 017777] & ~mask) | ((((uint16)data << shift) & mask)));
+    vd_window[mapped & 017777] = nv;
+    return;
+}
 if (pa >= IO_VABASE) {
-    { uint32 woff; if (vd_window_pa(pa,&woff)) { int shift=(pa&1)?8:0; uint16 mask=(uint16)(0377<<shift); uint16 nv=(uint16)((vd_window[woff] & ~mask)|((((uint16)data<<shift)&mask))); vd_window[woff]=nv; return; } }
-    { int32 vd; if (vd_stub_read (pa, &vd)) { int shift=(pa&1)?8:0; uint16 mask=(uint16)(0377<<shift); uint16 nv=(uint16)((vd & ~mask)|((((uint16)data<<shift)&mask))); vd_stub_write(pa,nv); return; } }
+    { uint32 woff; if (vd_window_pa_compat(pa,&woff)) { int shift=(pa&1)?8:0; uint16 mask=(uint16)(0377<<shift); uint16 nv=(uint16)((vd_window[woff] & ~mask)|((((uint16)data<<shift)&mask))); vd_window[woff]=nv; return; } }
+    { int32 vd; if (vd_reg_read (pa, &vd)) { int shift=(pa&1)?8:0; uint16 mask=(uint16)(0377<<shift); uint16 nv=(uint16)((vd & ~mask)|((((uint16)data<<shift)&mask))); vd_reg_write(pa,nv); return; } }
     if ((pa & 0177776) == 0177772) {
         int shift = (pa & 1) ? 8 : 0;
         uint16 mask = (uint16)(0377 << shift);
@@ -461,7 +573,11 @@ if (pa >= IO_VABASE) {
         return;
         }
     if (io_dispatch_missing (pa, 1)) {
-        set_trap (TRAP_NXM);
+        if (fodos_boot_probe (pa)) {
+            set_trap (TRAP_NXM);
+            return;
+            }
+        mem_write_byte (pa, data);
         return;
         }
     chan_write_io (guest_io_pa (pa), data, 1);
@@ -656,6 +772,8 @@ if (vec == 0)
  * vector 014 is unusable; real handlers are even and >= 000400. */
 {
     uint16 v14 = (uint16)(ReadW (VEC_TRC) & 0177777);
+#if 0
+    /* TRCSUPP hack disabled (commented out). */
     if (vec == VEC_TRC && (v14 == 0 || (v14 & 1) || v14 < 000400)) {
         put_PSW (get_PSW () & ~000020);
         trap_req &= ~TRAP_TRC;
@@ -663,6 +781,7 @@ if (vec == 0)
                    "TRCSUPP pc=%06o vec14=%06o (T cleared, ASSUMED)\n", PC & 0177777, v14);
         return;
     }
+#endif
 }
 sim_debug (E10025_DBG_EMT, &cpu_dev,
            "TRAP vec=%06o pc=%06o req=%06o\n",
@@ -1279,25 +1398,30 @@ if (opcode == 07) {
         C = (prod > 077777) || (prod < -0100000);
         }
         break;
-    case 1:                                             /* DIV */
+    case 1:                                             /* DIV (PDP-11: quot->R[reg], rem->R[reg|1]) */
         {
         long long dividend = ((long long) R[reg] << 16) | R[reg | 1];
         long long divisor = src;
-        long long quot;
+        long long quot, rem;
         if (divisor & 0100000)
             divisor |= ~0177777;
+        if (dividend & 020000000000LL)
+            dividend |= ~017777777777LL;
         if (divisor == 0) {
-            V = C = 1;
+            N = 0;
+            Z = V = C = 1;
             break;
             }
         quot = dividend / divisor;
+        rem = dividend - divisor * quot;
+        N = (quot < 0);
         if ((quot > 077777) || (quot < -0100000)) {
             V = 1;
+            Z = C = 0;
             break;
             }
-        R[reg] = (quot >> 16) & 0177777;
-        R[reg | 1] = quot & 0177777;
-        N = (quot < 0);
+        R[reg] = (uint16)(quot & 0177777);
+        R[reg | 1] = (uint16)(rem & 0177777);
         Z = (quot == 0);
         V = C = 0;
         }
@@ -1422,7 +1546,8 @@ while (stop_reason == SCPE_OK) {
         uint16 r3v = (uint16)(R[3] & 0177777);
         uint16 r1v = (uint16)(R[1] & 0177777);
         static int badlogged = 0;
-        if (pcv == 0126270 && r1v > 040000) {
+        #if 0 /* disabled compensating hack */
+        if ( pcv == 0126270 && r1v > 040000) {
             if (!badlogged) {
                 badlogged = 1;
                 sim_debug(E10025_DBG_EMT, &cpu_dev,
@@ -1431,7 +1556,9 @@ while (stop_reason == SCPE_OK) {
             }
             R[1] = 000200; /* ASSUMED sane count */
         }
-        if (pcv == 0115134 && r3v < 000400) {
+        #endif
+        #if 0 /* disabled compensating hack */
+        if ( pcv == 0115134 && r3v < 000400) {
             static int r3gn = 0;
             if (r3gn < 10) sim_debug(E10025_DBG_EMT, &cpu_dev,
                 "R3GUARD pc=%06o R0=%06o R1=%06o R2=%06o R3=%06o R4=%06o R5=%06o SP=%06o (clamp)\n",
@@ -1440,6 +1567,7 @@ while (stop_reason == SCPE_OK) {
             R[1] = 0;
             R[3] = 001000;
         }
+        #endif
     }
     IR = ReadW (PC);
     /* ASSUMED (ARRANGE/FODOS DK0 scan loop): EMT362 at 151556 is serviced by
@@ -1517,7 +1645,9 @@ while (stop_reason == SCPE_OK) {
      * No static mod->file table exists; optional ASSUMED image load via
      * OVL_LOAD env into the gateway receive area.  CHOVLY channel 140374
      * path at 0126222 is handled separately below. */
-    if ((uint16)(exec_pc & 0177777) == 001034 || (uint16)(exec_pc & 0177777) == 007034) {
+
+    #if 0 /* disabled compensating hack */
+    if ( ((uint16)(exec_pc & 0177777) == 001034 || (uint16)(exec_pc & 0177777) == 007034)) { /* GATE217 intercept disabled: let real FODOS gateway run */
         uint16 gp = (uint16)(exec_pc & 0177777);
         uint16 sp7 = R[6] & 0177777;
         uint16 desc = ReadW(sp7) & 0177777;
@@ -1538,6 +1668,7 @@ while (stop_reason == SCPE_OK) {
             "GATE217 pc=%06o mod=%06o desc=%06o par=%06o (desc)=%06o\n",
             gp, mod, desc, par, (desc < 0160000) ? (unsigned)(ReadW(desc)&0177777) : 0u);
         int gfound = 0;
+        int gloaded = 0;
         for (int k = 0; k < 92; k++) {
             uint32 off = tbase + (uint32)k * 6u;
             uint16 rmod = (uint16)(ReadW(off+2)&0177777);
@@ -1547,16 +1678,12 @@ while (stop_reason == SCPE_OK) {
                 sim_debug(E10025_DBG_EMT, &cpu_dev,
                     "GATE217/TBL k=%d entry=%06o ptr=%06o mod=%06o par=%06o\n",
                     k, off, rptr, rmod, (unsigned)(ReadW(off+4)&0177777));
-                if (rptr < 0160000) WriteW(rptr, mod);
-                if (desc < 0160000) WriteW(desc, mod);
                 break;
             }
         }
-        if (!gfound && known_name != NULL) {
-            gfound = 1;
+        if (known_name != NULL) {
             sim_debug(E10025_DBG_EMT, &cpu_dev,
                 "GATE217/MAP mod=%06o -> %s (VD:OVLTRB, blk0@0160000)\n", mod, known_name);
-            if (desc < 0160000) WriteW(desc, mod);
         }
         {
             const char *path = load;
@@ -1580,24 +1707,29 @@ while (stop_reason == SCPE_OK) {
                     WriteW ((int32)a, (int32)(b[0] | (b[1]<<8)));
                 }
                 fclose(fp);
-                gfound = 1;
+                gloaded = 1;
                 sim_debug(E10025_DBG_EMT, &cpu_dev,
                     "GATE217/LOAD %s -> %06o..%06o\n", path, base, limit);
                 if (desc < 0160000) WriteW(desc, mod);
             }
         }
-        if (gfound) {
+        if (gloaded) {
             C = 0; Z = 1; WriteW(052, 0);
-        } else {
-            /* No table/mapping entry: report error so guest BCS -> EMT 376. */
-            C = 1; Z = 0; WriteW(052, 0000002);
-            sim_debug(E10025_DBG_EMT, &cpu_dev,
-                "GATE217/MISS pc=%06o mod=%06o desc=%06o -> C=%d @52=2 (EMT 376)\n",
-                gp, mod, desc, C&1);
+            PC = (gp + 2) & 0177777;
+            continue;
         }
-        PC = (gp + 2) & 0177777;
-        continue;
+        /* Known ZBATRB mapping: keep minimal success shim (no file) to avoid
+         * regressing OVLTRB path; but do NOT fake unknown table modules. */
+        if (known_name != NULL) {
+            if (desc < 0160000) WriteW(desc, mod);
+            C = 0; Z = 1; WriteW(052, 0);
+            PC = (gp + 2) & 0177777;
+            continue;
+        }
+        /* No image loaded: let real FODOS gateway handle table hit/miss.
+         * Do not fake success without content (broke mod=000014 -> HALT at 013502). */
     }
+    #endif
     if (fodos217_success_seen && (uint16)(exec_pc & 0177777) == 0126236 &&
         (R[2] & 0177777) >= 0160000) {
         static int scan_exit_n = 0;
@@ -1641,6 +1773,8 @@ while (stop_reason == SCPE_OK) {
      * P0: do NOT rewrite SP when executing EMT/TRAP (104000-104777): EMT347/UNLOCK
      * is called as `ADD #14224,R0; MOV R0,SP; EMT 347` (PC 111664, R0/SP=126102)
      * and needs SP as contract (runtime dump FACT). Rewriting SP breaks UNLOCK/swap. */
+#if 0
+    /* SP rewrite hack disabled (commented out). */
     {
         t_addr pc = exec_pc & 0177777;
         uint16 sp = R[6] & 0177777;
@@ -1649,16 +1783,10 @@ while (stop_reason == SCPE_OK) {
             !((ir & 0177400) == 0104000))
             R[6] = 0125776;
     }
-    /* FACT (DK0 FSU 89 FB V03B-04, 15IE boot): after the KMON OVREAD $SYS
-     * call for R0=000203, the FODOS handler returns C=0 but fills OVLY
-     * 126102 from disk block 0, not the requested block 203.  OVLINK then
-     * computes entry 126616 from index 000246 and jumps into data, causing
-     * TRAP4/FATAL before the monitor prompt.  Re-read block 203 into the
-     * overlay buffer at the OVREAD success point (113332) so the link table
-     * sees the on-disk code.  RK0 is the read-only scratch disk attached by
-     * the harness; no guest register or status is invented here.
-     * One-shot: boot-only fix. RUN ARANGE hits same PC/R0/R3 but must not be
-     * overwritten with DK0 block 203 (it loads its own overlay). */
+#endif
+#if 0
+    /* FACT (DK0 FSU 89 FB V03B-04, 15IE boot): OVREAD $SYS block 203 reload hack.
+     * Disabled/commented out: compensating hack, not root cause. */
     {
         static int ovl203_fixed = 0;
         t_addr pc = exec_pc & 0177777;
@@ -1693,6 +1821,7 @@ while (stop_reason == SCPE_OK) {
             }
         }
     }
+#endif
     /* Kept for a future near-PC trace of descriptor follow-up paths.  Enable
      * only by uncommenting; EMT debug above already marks each dispatch. */
     /* sim_debug (E10025_DBG_EMT, &cpu_dev,

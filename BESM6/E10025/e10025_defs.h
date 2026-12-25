@@ -105,7 +105,7 @@
    64K and 125K stay selectable for compatibility with older tests.
    АДР17..АДР16 select one of four banks. */
 #define MEMSIZE124K     0760000                         /* 124K words, 126976 words */
-#define MEMSIZE125K     0764000                         /* 125K words, 128000 words */
+#define MEMSIZE125K     0764000                         /* 128K words, 128000 words (256 KB) */
 #define MEMALLOC_WORDS  0400000                         /* 128K words allocated */
 #define UNIMEMSIZE      001000000                       /* 2**18 */
 #define UNIMASK         (UNIMEMSIZE - 1)                /* 2**18 - 1 */

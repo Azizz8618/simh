@@ -953,6 +953,8 @@ int topif_low_cell (int32 pa, uint16 *slot)
         *slot = 2;
         return 1;
         }
+    if (pa == 0000360) { *slot = 3; return 1; } /* TRPSAV */
+    if (pa == 0010052) { *slot = 4; return 1; } /* LIFTPOS */
     return 0;
 }
 
@@ -966,11 +968,15 @@ void topif_publish (void)
     mem[s->cfg.cell_a_start >> 1] = s->cell_a & TOP_WORD_MASK;
     mem[s->cfg.cell_b_start >> 1] = s->cell_b & TOP_WORD_MASK;
     mem[s->cfg.cell_state_start >> 1] = s->cell_state & TOP_WORD_MASK;
+    /* Publish TRPSAV @ 360o and LIFTPOS @ 010052o (ARRANGE plant/lift check). */
+    mem[0000360 >> 1] = s->trpsav & TOP_WORD_MASK;
+    mem[0010052 >> 1] = s->lifpos & TOP_WORD_MASK;
     s->publish_count++;
     sim_debug (TOP_DEB_STATE, &top_dev,
-               "TOP PUB %u A=%06o B=%06o STATE=%06o state=%s\n",
+               "TOP PUB %u A=%06o B=%06o STATE=%06o TRPSAV=%06o LIFTPOS=%06o state=%s\n",
                (unsigned) s->publish_count, (unsigned) s->cell_a,
                (unsigned) s->cell_b, (unsigned) s->cell_state,
+               (unsigned) s->trpsav, (unsigned) s->lifpos,
                topif_state_name (s->state));
 }
 
@@ -1141,7 +1147,11 @@ uint16 topif_read_low (int32 pa, int32 pc)
 
     if (!topif_low_cell (pa, &slot))
         return 0;
-    value = (slot == 0)? s->cell_a: (slot == 1)? s->cell_b: s->cell_state;
+    if (slot == 0) value = s->cell_a;
+    else if (slot == 1) value = s->cell_b;
+    else if (slot == 2) value = s->cell_state;
+    else if (slot == 3) value = s->trpsav;
+    else value = s->lifpos;
     topif_record (s, pa, pc, TOP_DIR_READ, TOP_SRC_BP, value, TOP_RESP_OK);
     return value;
 }
@@ -1161,9 +1171,15 @@ void topif_write_low (int32 pa, uint16 data, int32 pc)
         s->cell_b = data & TOP_WORD_MASK;
         s->reg[TOP_OFF_STATUS_B / 2] = s->cell_b;
         }
-    else {
+    else if (slot == 2) {
         s->cell_state = data & TOP_WORD_MASK;
         s->reg[TOP_OFF_STATE / 2] = s->cell_state;
+        }
+    else if (slot == 3) {
+        s->trpsav = data & TOP_WORD_MASK;
+        }
+    else {
+        s->lifpos = data & TOP_WORD_MASK;
         }
     topif_record (s, pa, pc, TOP_DIR_WRITE, TOP_SRC_BP, data, TOP_RESP_OK);
     topif_step (s);
@@ -1452,6 +1468,12 @@ static void topif_soft_init (top_state_t *s)
 {
     if (s == NULL)
         return;
+    s->fact_topic = 1;  /* PLANT_TOPIC_STAB1: select STAB1 plant for ARRANCE plant check */
+    s->plant_topic = 1;  /* PLANT_TOPIC_STAB1 */
+    /* Default STAB1: EWS|ERS|EFO|lift=14 (physical top) = 034070 octal.
+     * Matches bridge plant_defaults and ARANGE plan (Gap 2). */
+    s->trpsav = 00010000u | 00004000u | 00020000u | ((14u << 2) & 0000174u); /* 034070 */
+    s->lifpos = s->trpsav;
     s->reg[TOP_OFF_BPSRA / 2] = (uint16) (TOP_BPSRA_FHT | TOP_BPSRA_OHT);
     s->reg[TOP_OFF_REQUEST / 2] = 0;
     s->reg[TOP_OFF_BPIMA / 2] = 0;
@@ -1882,7 +1904,13 @@ static void topif_bridge_apply (uint32 tag, uint32 a, uint32 b, uint32 c,
  * the 126426 exit path.  When FODOS217=ready, consume this exact call with
  * C=0 so the scan records its key and advances.  This is an ASSUMED device-
  * ready answer, NOT a proven FODOS contract: no primary source fixes the
- * success return values (docs/ARRANGE_FODOS_FINDINGS_2026-12-16.md §11). */
+ * success return values (docs/ARRANGE_FODOS_FINDINGS_2026-12-16.md §11).
+ *
+ * 2026-12-17: bypassing the real FODOS dispatch/epilogue caused post-success
+ * BPT@115040 (missing side effects).  New mode: arm intercept and let real
+ * FODOS dispatch run; intercept only the not-ready stub at 0144600 (FACT,
+ * unconditional C=1/@#52=002) and convert to success while preserving the
+ * real FODOS epilogue (144626/144246 SP+6/RTI). */
 static int topif_fodos217_mode = 0;     /* 0=off (default), 1=ready (C=0) */
 static const char *topif_fodos217_names[] = { "off", "ready", NULL };
 
@@ -1903,36 +1931,13 @@ static void topif_fodos217_init (void)
 
 static int topif_fodos217_service (void)
 {
-    int32 sp;
-    uint16 r0, a0, a1, a2;
-
     topif_fodos217_init ();
-    if (topif_fodos217_mode == 0)
-        return 0;
-    r0 = (uint16) (R[0] & 0177777);
-    /* Gate narrowly on the key observed in the ARRANGE scan loop. */
-    if (r0 != 000010u)
-        return 0;
-    /* Args pushed before EMT: CLR -(SP), MOV #400,-(SP), MOV R3,-(SP).
-     * At EMT entry SP points to the last push (R3), then #400, then 0. */
-    sp = R[6] & 0177777;
-    a0 = (uint16) (ReadW (sp) & 0177777);
-    a1 = (uint16) (ReadW ((sp + 2) & 0177777) & 0177777);
-    a2 = (uint16) (ReadW ((sp + 4) & 0177777) & 0177777);
-    if (a1 != 000400u || a2 != 0u)
-        return 0;
-
-    /* Consume the three argument words so the guest stack stays balanced. */
-    R[6] = (sp + 6) & 0177777;
-    /* Device-ready answer: C=0 is the success branch at 126224.  Leave R0/R1
-     * as entered (scan uses R1 to record @113350); Z=1 is neutral. */
-    C = 0;
-    Z = 1;
-    sim_debug (TOP_DEB_STATE, &top_dev,
-               "TOP EMT217 ASSUMED READY r0=%06o a0=%06o a1=%06o a2=%06o "
-               "C=0 (FODOS217=ready, ASSUMED not FACT)\n",
-               (unsigned) r0, (unsigned) a0, (unsigned) a1, (unsigned) a2);
-    return 1;
+    /* Old consume-EMT bypass removed: it skipped real FODOS side effects and
+     * caused post-success early exit (T-trap via 115000).  When FODOS217=ready,
+     * the real EMT217 dispatch runs; e10025_cpu.c applies a narrow ready override
+     * at the ARRANGE scan return (PC 126224) preserving handler side effects. */
+    (void) topif_fodos217_mode;
+    return 0;
 }
 
 static int topif_fodos375_mode = 1;     /* 0=off, 1=fp answer (default) */
@@ -1971,6 +1976,10 @@ static int topif_fodos375_service (void)
      * FODOS boot traces.  Other channels/codes are left to the monitor. */
     if (((w0 >> 8) & 0377u) != 0010u)
         return 0;
+    /* EMT375 E1-E6: do not bypass FODOS dispatcher / QMANGR / RK.SYS.
+     * Let real R$EAD path handle channel routing, C.SBLK/HDERR, and block mapping.
+     * FP/BP side effect removed (no primary contract). */
+    return 0;
 
     blk  = (uint16) (ReadW ((ptr + 2) & 0177777) & 0177777);
     buf  = (uint16) (ReadW ((ptr + 4) & 0177777) & 0177777);

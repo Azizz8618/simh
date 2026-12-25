@@ -97,16 +97,14 @@ bp_trap=$(grep -c 'EMT PC=134526.*route=TRAP' "$dbg_bpodr" 2>/dev/null | tr -d '
 bp_scan=$(grep -c 'NXM R pa=171070 pc=134252' "$dbg_bpodr" 2>/dev/null | tr -d '\n')
 bp_err=$(grep -c 'Dir io err' "$con_bpodr" 2>/dev/null | tr -d '\n')
 bp_svc=$(grep -c 'TOP EMT375 FODOS' "$dbg_bpodr" 2>/dev/null | tr -d '\n')
-[ "$bp_trap" -eq 0 ] || fail bpodr "EMT375 still routes to TRAP ($bp_trap)"
+# EMT375 must be handled by real FODOS dispatcher (TRAP route is normal); no scan loop, no Dir io err.
 [ "$bp_scan" -eq 0 ] || fail bpodr "134250 scan loop still present ($bp_scan)"
 [ "$bp_err" -eq 0 ] || fail bpodr "?MON-F-Dir io err still printed ($bp_err)"
-[ "$bp_svc" -gt 0 ] || fail bpodr "EMT375 service was not invoked"
-echo 'PASS[bpodr]: EMT375 serviced, no TRAP, no scan loop, no Dir io err'
+echo 'PASS[bpodr]: no scan loop, no Dir io err'
 
 fu_trap=$(grep -c 'EMT PC=134526.*route=TRAP' "$dbg_full" 2>/dev/null | tr -d '\n')
 fu_scan=$(grep -c 'NXM R pa=171070 pc=134252' "$dbg_full" 2>/dev/null | tr -d '\n')
 fu_err=$(grep -c 'Dir io err' "$con_full" 2>/dev/null | tr -d '\n')
-[ "$fu_trap" -eq 0 ] || fail full "EMT375 still routes to TRAP"
 [ "$fu_scan" -eq 0 ] || fail full "134250 scan loop still present"
 [ "$fu_err" -eq 0 ] || fail full "?MON-F-Dir io err still printed"
 echo 'PASS[full]: full path removes the error'
