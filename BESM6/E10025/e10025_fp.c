@@ -287,6 +287,155 @@ if (GET_BIT (quo.h, FP_V_HB + FP_GUARD) == 0) {
 return round_and_pack (facp, facexp, &quo);
 }
 
+/* ---- Minimal FPP (17xxxx) support, adapted from SIMH PDP11/pdp11_fp.c ---- */
+extern int32 FPS, FEC, FEA;
+extern uint32 FRH[6], FRL[6];
+
+/* returns 0 on success, -1 on illegal/unimplemented */
+
+#define FPS_CC_M        017
+#define FPS_ID          0010  /* double */
+#define FPS_IL          0200  /* long */
+#define FPS_V_N 3
+#define FPS_V_Z 2
+#define FPS_V_V 1
+#define FPS_V_C 0
+
+static inline int fp_dbl(void){ return (FPS & FPS_ID) != 0; }
+static inline int fp_len(void){ return fp_dbl() ? 8 : 4; }
+static inline void fp_ld(int ac, fpac_t *f){ f->h=FRH[ac&7]; f->l=FRL[ac&7]; }
+static inline void fp_st(int ac, fpac_t *f){ FRH[ac&7]=f->h; FRL[ac&7]=f->l; }
+static inline uint16 rdw(int32 a){ return (uint16)(ReadW(a & 0177777) & 0177777); }
+static inline void wrw(int32 a, uint16 v){ WriteW(a & 0177777, v); }
+
+static int32 fp_ea(int spec, int len, int for_store)
+{
+    int r = spec & 7; int m = (spec>>3)&7;
+    int inc = (r>=6)?2:len;
+    int32 ea;
+    switch(m){
+    case 0: return -1; /* register */
+    case 1: ea = R[r]; break;
+    case 2: ea = R[r]; R[r]=(R[r]+inc)&0177777; break;
+    case 3: ea = rdw(R[r]); R[r]=(R[r]+2)&0177777; break;
+    case 4: R[r]=(R[r]-inc)&0177777; ea=R[r]; break;
+    case 5: R[r]=(R[r]-2)&0177777; ea=rdw(R[r]); break;
+    case 6: { int32 idx=(int16)rdw(PC); PC=(PC+2)&0177777; ea=(R[r]+idx)&0177777; break; }
+    case 7: { int32 idx=(int16)rdw(PC); PC=(PC+2)&0177777; ea=rdw((R[r]+idx)&0177777); break; }
+    default: ea=R[r]; break;
+    }
+    return ea & 0177777;
+}
+static void fp_read(int spec,int len,fpac_t *f){
+    int32 ea = fp_ea(spec,len,0);
+    if (ea < 0){ int r=spec&7; f->h=FRH[r%6]; f->l=FRL[r%6]; return; }
+    if (len==4){ f->h=((uint32)rdw(ea)<<16)|rdw(ea+2); f->l=0; }
+    else { f->h=((uint32)rdw(ea)<<16)|rdw(ea+2); f->l=((uint32)rdw(ea+4)<<16)|rdw(ea+6); }
+}
+static void fp_write(int spec,int len,fpac_t *f){
+    int32 ea = fp_ea(spec,len,1);
+    if (ea < 0){ int r=spec&7; FRH[r%6]=f->h; FRL[r%6]=f->l; return; }
+    if (len==4){ wrw(ea,(f->h>>16)&0177777); wrw(ea+2,f->h&0177777); }
+    else { wrw(ea,(f->h>>16)&0177777); wrw(ea+2,f->h&0177777); wrw(ea+4,(f->l>>16)&0177777); wrw(ea+6,f->l&0177777); }
+}
+static void fp_setcc(fpac_t *f, int32 *newV){
+    int32 n = GET_SIGN(f->h)?1:0;
+    int32 z = (GET_EXP(f->h)==0)?1:0;
+    int32 v = newV?*newV:0;
+    FPS = (FPS & ~FPS_CC_M) | (n<<FPS_V_N) | (z<<FPS_V_Z) | (v<<FPS_V_V);
+    N=n; Z=z; V=v; C=0;
+}
+
+int32 e10025_fpp (int32 IR)
+{
+    int ac = (IR >> 6) & 03;
+    int spec = IR & 077;
+    int op = (IR >> 8) & 017;
+    int len = fp_len();
+    fpac_t fac, fsrc; int32 newV = 0;
+    if (op == 000) {
+        int sub = (IR>>6)&03;
+        if (sub == 0) {
+            if (IR == 0170000) { /* CFCC */
+                N=(FPS>>FPS_V_N)&1; Z=(FPS>>FPS_V_Z)&1; V=(FPS>>FPS_V_V)&1; C=(FPS>>FPS_V_C)&1; return 0; }
+            if (IR == 0170001) { FPS &= ~FPS_ID; return 0; } /* SETF */
+            if (IR == 0170011) { FPS |=  FPS_ID; return 0; } /* SETD */
+            if (IR == 0170002) { FPS &= ~FPS_IL; return 0; } /* SETI */
+            if (IR == 0170012) { FPS |=  FPS_IL; return 0; } /* SETL */
+            /* unknown special */
+        } else if (sub == 1) { /* LDFPS */
+            int32 ea=fp_ea(spec,2,0); int32 val=(ea<0)?R[spec&7]:rdw(ea); FPS = val & 0177777; return 0;
+        } else if (sub == 2) { /* STFPS */
+            int32 ea=fp_ea(spec,2,1); if(ea<0) R[spec&7]=FPS&0177777; else wrw(ea,FPS&0177777); return 0;
+        } else if (sub == 3) { /* STST */
+            int32 ea=fp_ea(spec,2,1); if(ea<0) R[spec&7]=FEC&0177777; else { wrw(ea,FEC&0177777); wrw(ea+2,FEA&0177777);} return 0;
+        }
+        return -1;
+    }
+    if (op == 001) { /* CLR/TST/ABS/NEG by sub=(IR>>6)&3 */
+        int sub = (IR>>6)&03;
+        if (sub == 0) { /* CLRF/CLRD */
+            fpac_t zf; zf.h=0; zf.l=0; fp_write(spec,len,&zf); FPS=(FPS&~FPS_CC_M)|(1<<FPS_V_Z); N=0;Z=1;V=0;C=0; return 0;
+        }
+        fp_read(spec,len,&fsrc);
+        if (sub == 1) { /* TSTf */
+            fp_setcc(&fsrc,&newV); return 0;
+        } else if (sub == 2) { /* ABSf */
+            if (GET_EXP(fsrc.h)==0) { fsrc.h=0; fsrc.l=0; } else fsrc.h &= ~FP_SIGN;
+            fp_write(spec,len,&fsrc); fp_setcc(&fsrc,&newV); return 0;
+        } else if (sub == 3) { /* NEGf */
+            if (GET_EXP(fsrc.h)==0) { fsrc.h=0; fsrc.l=0; } else fsrc.h ^= FP_SIGN;
+            fp_write(spec,len,&fsrc); fp_setcc(&fsrc,&newV); return 0;
+        }
+    }
+    switch(op){
+    case 005: /* LDF/LDD */
+        fp_read(spec,len,&fsrc); fp_st(ac,&fsrc); fp_setcc(&fsrc,&newV); return 0;
+    case 010: /* STF/STD */
+        fp_ld(ac,&fac); fp_write(spec,len,&fac); return 0;
+    case 002: /* MULf */
+        fp_read(spec,len,&fsrc); fp_ld(ac,&fac); newV = mulfp11(&fac,&fsrc); fp_st(ac,&fac); fp_setcc(&fac,&newV); return 0;
+    case 004: /* ADDf */
+        fp_read(spec,len,&fsrc); fp_ld(ac,&fac); newV = addfp11(&fac,&fsrc); fp_st(ac,&fac); fp_setcc(&fac,&newV); return 0;
+    case 006: /* SUBf */
+        fp_read(spec,len,&fsrc); fp_ld(ac,&fac); if(GET_EXP(fsrc.h)!=0) fsrc.h ^= FP_SIGN; newV = addfp11(&fac,&fsrc); fp_st(ac,&fac); fp_setcc(&fac,&newV); return 0;
+    case 011: /* DIVf */
+        fp_read(spec,len,&fsrc); fp_ld(ac,&fac);
+        if (GET_EXP(fsrc.h)==0) { /* div by zero */ FPS |= 0; }
+        else { newV = divfp11(&fac,&fsrc); fp_st(ac,&fac); fp_setcc(&fac,&newV); }
+        return 0;
+    case 007: { /* CMPf */
+        fp_read(spec,len,&fsrc); fp_ld(ac,&fac);
+        if (GET_EXP(fsrc.h)==0) fsrc.h=fsrc.l=0;
+        if (GET_EXP(fac.h)==0) fac.h=fac.l=0;
+        if ((fsrc.h==fac.h) && (fsrc.l==fac.l)) { FPS=(FPS&~FPS_CC_M)| (1<<FPS_V_Z); N=0;Z=1;V=0;C=0; }
+        else {
+            int lt;
+            if (GET_SIGN(fsrc.h) != GET_SIGN(fac.h)) lt = GET_SIGN(fsrc.h) ? 1 : 0;
+            else { uint32 sh=fsrc.h&~FP_SIGN; uint32 ah=fac.h&~FP_SIGN;
+                   lt = (sh < ah) || ((sh==ah) && (fsrc.l < fac.l)); if (GET_SIGN(fsrc.h)) lt = !lt && !((fsrc.h==fac.h)&&(fsrc.l==fac.l)); }
+            N = lt?1:0; Z=0; V=0; C=0; FPS=(FPS&~FPS_CC_M)|(N<<FPS_V_N);
+        }
+        return 0; }
+    case 012: { /* STEXP */
+        fp_ld(ac,&fac); int32 dst = (GET_EXP(fac.h) - FP_BIAS) & 0177777;
+        N = (dst & 0100000)?1:0; Z=(dst==0); V=0; C=0; FPS=(FPS&~FPS_CC_M)|(N<<FPS_V_N)|(Z<<FPS_V_Z);
+        int32 ea=fp_ea(spec,2,1); if(ea<0) R[spec&7]=dst; else wrw(ea,dst); return 0; }
+    case 015: { /* LDEXP */
+        int32 ea=fp_ea(spec,2,0); int32 dst=(ea<0)?R[spec&7]:rdw(ea);
+        fp_ld(ac,&fac); fac.h = (fac.h & ~FP_EXP) | (((dst + FP_BIAS) & FP_M_EXP) << FP_V_EXP);
+        fp_st(ac,&fac); newV=0; fp_setcc(&fac,&newV); return 0; }
+    case 016: case 017: case 013: case 014:
+        /* LDCIF/LDCFD/STCFI/STCFD/MODf - not implemented yet */
+        return -1;
+    case 003: /* MODf */
+        return -1;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
 /* Execute FADD/FSUB/FMUL/FDIV with stack pointer reg (book 3, R0..R7). */
 int32 e10025_fop (int32 op, int32 reg)
 {

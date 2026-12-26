@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# FODOS STARTF compatibility: an unanswered guest read at 0170310 must return
-# the RAM word instead of raising TRAP_NXM, while the boot memory-size probe at
-# 0160000 must still raise TRAP_NXM through vector 000004.
+# Causal unmapped-IO model: guest reads in 16-bit IO page (0160000-0177777)
+# with no registered device must raise TRAP_NXM (bus error, vector 000004).
+# This replaces the old FODOS STARTF RAM-fallback compatibility hack.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 sim=${E10025:-"$here/build/e10025"}
@@ -25,12 +25,8 @@ run_read () {
 
 out=$(run_read 0170310 fodos)
 printf '%s\n' "$out" | grep -E 'R1:|Simulation stopped'
-if ! printf '%s\n' "$out" | grep -Eq 'R1:.*0+$'; then
-  echo 'FAIL[F1]: 0170310 read did not return the RAM word' >&2
-  exit 1
-  fi
-if grep -q 'TRAP vec=000004' "$tmp/fodos.dbg"; then
-  echo 'FAIL[F2]: 0170310 read raised TRAP_NXM' >&2
+if ! grep -q 'TRAP vec=000004' "$tmp/fodos.dbg"; then
+  echo 'FAIL[F2]: 0170310 unmapped IO read did not raise TRAP_NXM' >&2
   exit 1
   fi
 
@@ -40,4 +36,4 @@ if ! grep -q 'TRAP vec=000004' "$tmp/bootprobe.dbg"; then
   exit 1
   fi
 
-echo 'PASS: FODOS 0170310 RAM read, boot 0160000 NXM preserved'
+echo 'PASS: unmapped IO reads (0170310,0160000) raise TRAP_NXM'
